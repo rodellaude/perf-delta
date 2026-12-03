@@ -1659,6 +1659,59 @@ app.delete('/api/ai-summary', requireAdmin, async (req, res) => {
   }
 });
 
+app.put('/api/ai-summary', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const scopeKey = String(body.scopeKey || '').trim();
+    if (!scopeKey) {
+      return res.status(400).json({ ok: false, error: 'scopeKey is required.' });
+    }
+    const paragraphs = Array.isArray(body.paragraphs)
+      ? body.paragraphs.map((p) => String(p ?? '').replace(/\r/g, '')).filter((p) => p.trim().length > 0)
+      : [];
+    if (paragraphs.length === 0) {
+      return res.status(400).json({ ok: false, error: 'Executive Summary cannot be empty.' });
+    }
+    const nextSteps = Array.isArray(body.nextSteps)
+      ? body.nextSteps
+          .map((s) => String(s ?? '').trim().replace(/^([-*•]|\d+[.)])\s+/, '').trim())
+          .filter(Boolean)
+      : [];
+
+    const rawProvider = String(body.provider || '').trim();
+    const providerName = !rawProvider || /^manual$/i.test(rawProvider)
+      ? 'Manual'
+      : /\(Edited\)$/i.test(rawProvider)
+      ? rawProvider
+      : `${rawProvider} (Edited)`;
+    const modelName = String(body.model || (providerName === 'Manual' ? 'manual-edit' : '')).trim();
+    const updatedAt = new Date().toISOString();
+
+    await saveAiSummaryToDb({
+      scopeKey,
+      runId: String(body.runId || ''),
+      baselineRunId: String(body.baselineRunId || ''),
+      provider: providerName,
+      model: modelName,
+      paragraphs,
+      nextSteps,
+      updatedBy: req.adminUser || 'admin',
+    });
+
+    return res.json({
+      ok: true,
+      provider: providerName,
+      model: modelName,
+      paragraphs,
+      nextSteps,
+      updatedBy: req.adminUser || 'admin',
+      updatedAt,
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to save summary.' });
+  }
+});
+
 app.post('/api/ai-summary', requireAdmin, async (req, res) => {
   try {
     const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
@@ -1760,6 +1813,30 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
         `User Journey Breakdown:\n${vars.journey_breakdown}`,
         `Error Breakdown:\n${vars.error_breakdown}`,
       ].join('\n');
+    }
+
+    const customNotes = String(body.customNotes || '').trim();
+    if (customNotes) {
+      const existingParas = Array.isArray(body.existingParagraphs)
+        ? body.existingParagraphs.map((p) => String(p || '').trim()).filter(Boolean)
+        : [];
+      const existingSteps = Array.isArray(body.existingNextSteps)
+        ? body.existingNextSteps.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
+      if (existingParas.length > 0) {
+        prompt += [
+          '',
+          '',
+          'CURRENT SUMMARY TO REFINE (preserve verified metrics and keep the exact required layout):',
+          existingParas.join('\n'),
+          existingSteps.length > 0 ? `\nCurrent Next steps:\n${existingSteps.map((s) => `- ${s}`).join('\n')}` : '',
+          '',
+          'ADDITIONAL ENGINEER NOTES / REFINEMENT INSTRUCTIONS (MUST incorporate cleanly into the Executive Summary and/or Next steps):',
+          customNotes,
+        ].join('\n');
+      } else {
+        prompt += `\n\nADDITIONAL ENGINEER NOTES TO INCORPORATE:\n${customNotes}`;
+      }
     }
 
     let rawText = '';

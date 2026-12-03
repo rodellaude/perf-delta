@@ -16,11 +16,16 @@ import {
   Gauge,
   Info,
   Loader2,
+  MessageSquarePlus,
+  Pencil,
   RefreshCw,
+  Save,
+  Send,
   Sparkles,
   TrendingDown,
   TrendingUp,
   Wand2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { PerformanceTestRun } from '../types/performance';
@@ -80,6 +85,14 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
   const [, setCacheTick] = useState(0);
   const aiCacheRef = useRef<Map<string, AiSummaryPayload>>(new Map());
 
+  // Admin-only direct manual edit & AI refinement state
+  const [isEditing, setIsEditing] = useState(false);
+  const [editNarrative, setEditNarrative] = useState('');
+  const [editNextSteps, setEditNextSteps] = useState('');
+  const [savingManual, setSavingManual] = useState(false);
+  const [showRefine, setShowRefine] = useState(false);
+  const [refineNotes, setRefineNotes] = useState('');
+
   const extraBaselines = (baselineRuns || []).filter((b) => !baselineRun || b.id !== baselineRun.id);
   const summary = synthesizeExecutiveSummary(run, baselineRun, selectedApp, extraBaselines);
   const baseApdex = baselineRun ? computeFallbackApdex(baselineRun) : null;
@@ -90,6 +103,8 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
     let cancelled = false;
     setAiError(null);
     setPreferDeterministic(false);
+    setIsEditing(false);
+    setShowRefine(false);
     if (aiCacheRef.current.has(scopeKey)) return;
 
     async function loadSavedAi() {
@@ -118,11 +133,12 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
     onActiveAiChange?.(activeAi);
   }, [activeAi, onActiveAiChange]);
 
-  const handleGenerateAi = async (forceRegenerate = false) => {
+  const handleGenerateAi = async (forceRegenerate = false, customNotes = '') => {
     if (!isAdmin) return;
     setAiError(null);
     setPreferDeterministic(false);
-    if (!forceRegenerate && aiCacheRef.current.has(scopeKey)) {
+    const trimmedNotes = customNotes.trim();
+    if (!forceRegenerate && !trimmedNotes && aiCacheRef.current.has(scopeKey)) {
       setCacheTick((t) => t + 1);
       return;
     }
@@ -359,6 +375,13 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           slaBreachesBreakdown,
           transactionHighlights,
           errorBreakdown,
+          ...(trimmedNotes
+            ? {
+                customNotes: trimmedNotes,
+                existingParagraphs: activeAi ? activeAi.paragraphs : summary.paragraphs,
+                existingNextSteps: activeAi ? activeAi.nextSteps : summary.nextSteps,
+              }
+            : {}),
         }),
       });
       const data = await resp.json();
@@ -374,6 +397,10 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           updatedAt: data.updatedAt,
         });
         setCacheTick((t) => t + 1);
+        if (trimmedNotes) {
+          setRefineNotes('');
+          setShowRefine(false);
+        }
       } else {
         setAiError(data.reason || data.error || 'AI summary unavailable — showing Rule-based summary.');
       }
@@ -381,6 +408,70 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
       setAiError('Could not reach /api/ai-summary — showing Rule-based summary.');
     } finally {
       setLoadingAi(false);
+    }
+  };
+
+  const handleStartEdit = () => {
+    if (!isAdmin) return;
+    setAiError(null);
+    setCollapsed(false);
+    setShowRefine(false);
+    setEditNarrative((activeAi ? activeAi.paragraphs : summary.paragraphs).join('\n'));
+    setEditNextSteps((activeAi ? activeAi.nextSteps : summary.nextSteps).join('\n'));
+    setIsEditing(true);
+  };
+
+  const handleSaveManual = async () => {
+    if (!isAdmin || savingManual) return;
+    const paragraphs = editNarrative
+      .split(/\r?\n/)
+      .map((l) => l.replace(/\s+$/, ''))
+      .filter((l) => l.trim().length > 0);
+    const nextSteps = editNextSteps
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^([-*•]|\d+[.)])\s+/, '').trim())
+      .filter(Boolean);
+    if (paragraphs.length === 0) {
+      setAiError('Executive Summary cannot be empty.');
+      return;
+    }
+    setSavingManual(true);
+    setAiError(null);
+    try {
+      const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z]+-/i, '') : 'N/A';
+      const resp = await fetch('/api/ai-summary', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scopeKey,
+          runId: run.id,
+          baselineRunId: cleanBaseId,
+          provider: activeAi?.provider || 'Manual',
+          model: activeAi?.model || 'manual-edit',
+          paragraphs,
+          nextSteps: nextSteps.length > 0 ? nextSteps : summary.nextSteps,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setAiError(data.error || 'Could not save summary edits.');
+        return;
+      }
+      aiCacheRef.current.set(scopeKey, {
+        provider: data.provider || 'Manual',
+        model: data.model || 'manual-edit',
+        paragraphs: data.paragraphs,
+        nextSteps: data.nextSteps,
+        updatedBy: data.updatedBy,
+        updatedAt: data.updatedAt,
+      });
+      setPreferDeterministic(false);
+      setIsEditing(false);
+      setCacheTick((t) => t + 1);
+    } catch {
+      setAiError('Network error while saving Executive Summary edits.');
+    } finally {
+      setSavingManual(false);
     }
   };
 
@@ -485,65 +576,129 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           </span>
 
           {activeAi && (
-            <span className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10px] font-semibold text-[#A5B4FC]">
-              ✨ {activeAi.provider}
+            <span
+              className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10px] font-semibold text-[#A5B4FC]"
+              title={
+                activeAi.updatedBy
+                  ? `Saved by ${activeAi.updatedBy}${activeAi.updatedAt ? ` · ${activeAi.updatedAt.slice(0, 16).replace('T', ' ')}` : ''}`
+                  : undefined
+              }
+            >
+              {/^Manual/i.test(activeAi.provider) ? '✎' : '✨'} {activeAi.provider}
             </span>
           )}
         </div>
 
-        <div className="no-print flex items-center gap-2">
-          {activeAi ? (
+        <div className="no-print flex flex-wrap items-center gap-1.5">
+          {isAdmin && isEditing ? (
             <>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => handleGenerateAi(true)}
-                  disabled={loadingAi}
-                  className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 disabled:opacity-60 transition-colors"
-                  title="Regenerate and save a fresh AI summary to DuckDB"
-                >
-                  {loadingAi ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                  Regenerate
-                </button>
-              )}
               <button
                 type="button"
-                onClick={() => setPreferDeterministic(true)}
+                onClick={handleSaveManual}
+                disabled={savingManual}
+                className="inline-flex items-center gap-1 rounded border border-[#10B981]/50 bg-[#10B981]/20 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#34D399] hover:bg-[#10B981]/30 disabled:opacity-50 transition-colors"
+              >
+                {savingManual ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
+                Save Changes
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditing(false)}
+                disabled={savingManual}
                 className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10.5px] font-medium text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB] transition-colors"
               >
-                Use Rule-based
+                <X className="h-3 w-3" />
+                Cancel
               </button>
             </>
-          ) : cachedAi ? (
-            <button
-              type="button"
-              onClick={() => setPreferDeterministic(false)}
-              className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 transition-colors"
-            >
-              <Sparkles className="h-3 w-3" />
-              Show Saved AI
-            </button>
-          ) : isAdmin ? (
-            <button
-              type="button"
-              onClick={() => handleGenerateAi(false)}
-              disabled={loadingAi}
-              className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 disabled:opacity-60 transition-colors"
-              title="Generate and persist an AI executive summary for this scope (Admin only)"
-            >
-              {loadingAi ? (
+          ) : (
+            <>
+              {isAdmin && (
                 <>
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Generating...
-                </>
-              ) : (
-                <>
-                  <Wand2 className="h-3 w-3" />
-                  AI Summary
+                  <button
+                    type="button"
+                    onClick={handleStartEdit}
+                    disabled={loadingAi}
+                    className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10.5px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] disabled:opacity-50 transition-colors"
+                    title="Manually edit Executive Summary and Next Steps and save to DuckDB"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCollapsed(false);
+                      setShowRefine((v) => !v);
+                    }}
+                    disabled={loadingAi}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      showRefine
+                        ? 'border-[#06B6D4]/50 bg-[#06B6D4]/15 text-[#22D3EE]'
+                        : 'border-[#1F2937] bg-[#0B0F19] text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]'
+                    }`}
+                    title="Add custom notes or instructions for AI to weave into the summary & Next Steps"
+                  >
+                    <MessageSquarePlus className="h-3 w-3" />
+                    Refine
+                  </button>
                 </>
               )}
-            </button>
-          ) : null}
+
+              {activeAi ? (
+                <>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateAi(true)}
+                      disabled={loadingAi}
+                      className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 disabled:opacity-60 transition-colors"
+                      title="Regenerate and save a fresh AI summary to DuckDB"
+                    >
+                      {loadingAi ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                      Regenerate
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPreferDeterministic(true)}
+                    className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10.5px] font-medium text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB] transition-colors"
+                  >
+                    Use Rule-based
+                  </button>
+                </>
+              ) : cachedAi ? (
+                <button
+                  type="button"
+                  onClick={() => setPreferDeterministic(false)}
+                  className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 transition-colors"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Show Saved
+                </button>
+              ) : isAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => handleGenerateAi(false)}
+                  disabled={loadingAi}
+                  className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 disabled:opacity-60 transition-colors"
+                  title="Generate and persist an AI executive summary for this scope (Admin only)"
+                >
+                  {loadingAi ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Generating...
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="h-3 w-3" />
+                      AI Summary
+                    </>
+                  )}
+                </button>
+              ) : null}
+            </>
+          )}
 
           <button
             type="button"
@@ -563,6 +718,36 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
         </div>
       </div>
 
+      {/* Collapsible Admin AI Refine / Additional Context Bar */}
+      {!collapsed && isAdmin && showRefine && !isEditing && (
+        <div className="no-print border-b border-[#1F2937] bg-[#0B0F19]/80 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={refineNotes}
+              onChange={(e) => setRefineNotes(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && refineNotes.trim() && !loadingAi) {
+                  e.preventDefault();
+                  handleGenerateAi(true, refineNotes);
+                }
+              }}
+              placeholder='Add context or instructions for AI (e.g., "Mention CPU peaked at 56% on EXTWEBPROD02 and memory stayed flat at 40–46%")'
+              className="min-w-[260px] flex-1 rounded-md border border-[#1F2937] bg-[#111827] px-3 py-1.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => handleGenerateAi(true, refineNotes)}
+              disabled={loadingAi || !refineNotes.trim()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#06B6D4]/50 bg-[#06B6D4]/20 px-3 py-1.5 text-xs font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/30 disabled:opacity-45 transition-colors"
+            >
+              {loadingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+              {loadingAi ? 'Refining...' : 'Apply with AI'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Body */}
       {!collapsed && (
         <div className="grid grid-cols-1 gap-3 p-3.5 lg:grid-cols-12">
@@ -573,7 +758,26 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
                 {aiError}
               </div>
             )}
-            {(() => {
+            {isEditing ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] text-[#9CA3AF]">
+                  <span className="font-semibold uppercase tracking-wider text-[#22D3EE]">
+                    Editing Executive Summary
+                  </span>
+                  <span>
+                    Supports <code className="text-[#D1D5DB]">**bold**</code>,{' '}
+                    <code className="text-[#D1D5DB]">- bullet</code>, and 2-space{' '}
+                    <code className="text-[#D1D5DB]">  - sub-bullet</code>
+                  </span>
+                </div>
+                <textarea
+                  value={editNarrative}
+                  onChange={(e) => setEditNarrative(e.target.value)}
+                  rows={14}
+                  className="metric-num w-full rounded-md border border-[#06B6D4]/50 bg-[#0B0F19] p-2.5 text-xs leading-relaxed text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                />
+              </div>
+            ) : (() => {
               interface BulletItem {
                 text: string;
                 children: string[];
@@ -636,15 +840,31 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           <div className="flex flex-col gap-3 lg:col-span-5">
             {/* Card 1: Next Steps */}
             <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/70 p-3">
-              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F9FAFB]">
-                <ClipboardList className="h-3.5 w-3.5 text-[#06B6D4]" />
-                Next Steps
+              <div className="mb-2 flex items-center justify-between gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                <span className="inline-flex items-center gap-1.5">
+                  <ClipboardList className="h-3.5 w-3.5 text-[#06B6D4]" />
+                  Next Steps
+                </span>
+                {isEditing && (
+                  <span className="text-[10px] font-normal normal-case text-[#9CA3AF]">
+                    One step per line
+                  </span>
+                )}
               </div>
-              <ul className="space-y-1.5 pl-4 text-xs leading-snug text-[#D1D5DB] list-disc">
-                {displayNextSteps.map((step, i) => (
-                  <li key={i}>{renderBoldText(step)}</li>
-                ))}
-              </ul>
+              {isEditing ? (
+                <textarea
+                  value={editNextSteps}
+                  onChange={(e) => setEditNextSteps(e.target.value)}
+                  rows={6}
+                  className="metric-num w-full rounded-md border border-[#06B6D4]/50 bg-[#0B0F19] p-2 text-xs leading-snug text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                />
+              ) : (
+                <ul className="space-y-1.5 pl-4 text-xs leading-snug text-[#D1D5DB] list-disc">
+                  {displayNextSteps.map((step, i) => (
+                    <li key={i}>{renderBoldText(step)}</li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* Card 2: Run Highlights & SLA Snapshot */}
