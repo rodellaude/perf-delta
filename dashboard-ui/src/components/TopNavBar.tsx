@@ -41,6 +41,7 @@ interface TopNavBarProps {
   adminUsername: string | null;
   onOpenLogin: () => void;
   onLogout: () => void;
+  offlineMode?: boolean;
 }
 
 function shortRunCode(run: PerformanceTestRun): string {
@@ -66,6 +67,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   adminUsername,
   onOpenLogin,
   onLogout,
+  offlineMode = false,
 }) => {
   const isVaultRun = selectedRun.source === 'duckdb-vault';
   const [copiedShare, setCopiedShare] = useState(false);
@@ -317,31 +319,40 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
             <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
           </button>
 
-          {/* Copy Read-Only Share Link */}
-          <button
-            type="button"
-            onClick={handleShareClick}
-            className={`no-print inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-              copiedShare
-                ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
-                : 'border-[#1F2937] bg-[#111827] text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]'
-            }`}
-            title="Copy shareable read-only link for this exact run, baseline, tab, and filter scope"
-          >
-            {copiedShare ? <Check className="h-3 w-3" /> : <Share2 className="h-3 w-3" />}
-            <span>{copiedShare ? 'Copied' : 'Share'}</span>
-          </button>
+          {offlineMode ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2 py-1 text-[11px] font-semibold text-[#22D3EE] whitespace-nowrap">
+              <FileCode2 className="h-3 w-3" />
+              <span>Offline Report</span>
+            </span>
+          ) : (
+            <>
+              {/* Copy Read-Only Share Link */}
+              <button
+                type="button"
+                onClick={handleShareClick}
+                className={`no-print inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  copiedShare
+                    ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                    : 'border-[#1F2937] bg-[#111827] text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]'
+                }`}
+                title="Copy shareable read-only link for this exact run, baseline, tab, and filter scope"
+              >
+                {copiedShare ? <Check className="h-3 w-3" /> : <Share2 className="h-3 w-3" />}
+                <span>{copiedShare ? 'Copied' : 'Share'}</span>
+              </button>
 
-          {/* Export Static HTML Report */}
-          <button
-            type="button"
-            onClick={onExportHtml}
-            className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2.5 py-1 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25 whitespace-nowrap transition-colors"
-            title="Download self-contained offline Static HTML report (respects active scope & AI summary)"
-          >
-            <FileCode2 className="h-3 w-3" />
-            <span>HTML</span>
-          </button>
+              {/* Export Static HTML Report */}
+              <button
+                type="button"
+                onClick={onExportHtml}
+                className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2.5 py-1 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25 whitespace-nowrap transition-colors"
+                title="Download self-contained offline Static HTML report (respects active scope & AI summary)"
+              >
+                <FileCode2 className="h-3 w-3" />
+                <span>HTML</span>
+              </button>
+            </>
+          )}
 
           {/* Export JSON */}
           <button
@@ -355,28 +366,29 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           </button>
 
           {/* Admin Login / Logout */}
-          {isAdmin ? (
-            <button
-              type="button"
-              onClick={onLogout}
-              className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#10B981]/40 bg-[#10B981]/15 px-2 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#EF4444]/15 hover:border-[#EF4444]/40 hover:text-[#FCA5A5] whitespace-nowrap transition-colors"
-              title={`Signed in as ${adminUsername || 'admin'} — click to sign out to Read-Only mode`}
-            >
-              <ShieldCheck className="h-3 w-3" />
-              <span className="hidden xl:inline">{adminUsername || 'Admin'}</span>
-              <LogOut className="h-3 w-3" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenLogin}
-              className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] whitespace-nowrap transition-colors"
-              title="Read-Only Viewer Mode — click for Admin Login"
-            >
-              <LogIn className="h-3 w-3" />
-              <span>Login</span>
-            </button>
-          )}
+          {!offlineMode &&
+            (isAdmin ? (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#10B981]/40 bg-[#10B981]/15 px-2 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#EF4444]/15 hover:border-[#EF4444]/40 hover:text-[#FCA5A5] whitespace-nowrap transition-colors"
+                title={`Signed in as ${adminUsername || 'admin'} — click to sign out to Read-Only mode`}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span className="hidden xl:inline">{adminUsername || 'Admin'}</span>
+                <LogOut className="h-3 w-3" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] whitespace-nowrap transition-colors"
+                title="Read-Only Viewer Mode — click for Admin Login"
+              >
+                <LogIn className="h-3 w-3" />
+                <span>Login</span>
+              </button>
+            ))}
         </div>
       </div>
     </header>

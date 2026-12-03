@@ -5,13 +5,18 @@
  * (`applications`, `scenarios`, `endpoints`, and `compare` vs Baseline Scorecard) with
  * SLA breach highlighting and inline Baseline Delta (`▲`/`▼` %) indicators.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  BarChart3,
+  Camera,
+  Check,
   Columns2,
+  Copy,
+  Download,
   Filter,
   GitCompare,
   Layers,
@@ -20,6 +25,16 @@ import {
   Table2,
 } from 'lucide-react';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   AppHealthMetric,
   AssertionFailure,
   EndpointMetric,
@@ -27,6 +42,9 @@ import {
   PerformanceTestRun,
   ScenarioMetric,
 } from '../types/performance';
+import { copyChartContainerAsPng } from '../utils/chartExport';
+
+const COMPARE_BAR_COLORS = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
 
 interface EndpointAndErrorsSectionProps {
   run: PerformanceTestRun;
@@ -41,6 +59,8 @@ interface EndpointAndErrorsSectionProps {
   assertionFailures: AssertionFailure[];
   errorRateSlaPct: number;
   forcedView?: 'applications' | 'endpoints' | 'scenarios' | 'compare';
+  theme?: 'dark' | 'light';
+  onSelectTransaction?: (ep: EndpointMetric) => void;
 }
 
 function shortBaseTag(run: PerformanceTestRun): string {
@@ -101,6 +121,8 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
   assertionFailures,
   errorRateSlaPct,
   forcedView,
+  theme = 'dark',
+  onSelectTransaction,
 }) => {
   const [internalViewMode, setViewMode] = useState<ViewMode>('split');
   const viewMode: ViewMode = forcedView ?? internalViewMode;
@@ -108,7 +130,12 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
   const [onlyBreaches, setOnlyBreaches] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>('p95');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [copiedMd, setCopiedMd] = useState(false);
+  const [showTxChart, setShowTxChart] = useState(true);
+  const [barCopyState, setBarCopyState] = useState<'idle' | 'copied' | 'downloaded'>('idle');
+  const txBarChartRef = useRef<HTMLDivElement>(null);
 
+  const isLight = theme === 'light';
   const rtEnabled = run.sla.rtEnabled !== false;
   const errEnabled = run.sla.errorEnabled !== false;
 
@@ -597,9 +624,122 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
         </div>
       )}
 
-      {/* Compare vs Base & Application Health Matrix Tab */}
+      {/* Compare vs Base — Executive Comparison Sheet */}
       {viewMode === 'compare' && (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+        <div className="space-y-3">
+          {/* Action Strip: Copy Markdown + Export CSV */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1F2937] bg-[#111827] px-3.5 py-2.5">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                <GitCompare className="h-3.5 w-3.5 text-[#06B6D4]" />
+                Executive Comparison Sheet
+              </h3>
+              <p className="text-[11px] text-[#9CA3AF]">
+                Comparing <strong className="text-[#F9FAFB]">{run.name}</strong>
+                {baseLookups.length > 0
+                  ? ` vs ${baseLookups.map((b) => b.tag).join(', ')}`
+                  : ' (select 1–4 baselines in the top bar for side-by-side deltas)'}
+              </p>
+            </div>
+            <div className="no-print flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const pctStr = (cur: number, base?: number) => {
+                    if (base === undefined || !Number.isFinite(base) || base === 0) return '—';
+                    const p = ((cur - base) / Math.abs(base)) * 100;
+                    return `${p > 0 ? '+' : ''}${p.toFixed(1)}%`;
+                  };
+                  const baseHdrs = baseLookups.map((b) => `vs ${b.tag} P95`).join(' | ');
+                  const lines: string[] = [
+                    `## Performance Comparison: ${run.name}`,
+                    '',
+                    `### Summary Scorecard`,
+                    `| Metric | Current${baseLookups.length > 0 ? ` | ${baseLookups.map((b) => b.tag).join(' | ')}` : ''} |`,
+                    `|---|---:${baseLookups.length > 0 ? `|${baseLookups.map(() => '---:').join('|')}` : ''}|`,
+                    `| Peak VUs | ${run.summary.peakVUs.toLocaleString()}${baseLookups.map((b) => ` | ${b.run.summary.peakVUs.toLocaleString()} (${pctStr(run.summary.peakVUs, b.run.summary.peakVUs)})`).join('')} |`,
+                    `| Avg TPS | ${run.summary.avgThroughputRps.toFixed(2)}${baseLookups.map((b) => ` | ${b.run.summary.avgThroughputRps.toFixed(2)} (${pctStr(run.summary.avgThroughputRps, b.run.summary.avgThroughputRps)})`).join('')} |`,
+                    `| P95 (ms) | ${Math.round(run.summary.p95ResponseTimeMs).toLocaleString()}${baseLookups.map((b) => ` | ${Math.round(b.run.summary.p95ResponseTimeMs).toLocaleString()} (${pctStr(run.summary.p95ResponseTimeMs, b.run.summary.p95ResponseTimeMs)})`).join('')} |`,
+                    `| Error % | ${run.summary.errorRatePct.toFixed(2)}%${baseLookups.map((b) => ` | ${b.run.summary.errorRatePct.toFixed(2)}%`).join('')} |`,
+                    '',
+                    `### Transactions (P95 ms)`,
+                    `| Transaction | Samples | P95 (ms) | Err %${baseLookups.length > 0 ? ` | ${baseHdrs}` : ''} |`,
+                    `|---|---:|---:|---:${baseLookups.length > 0 ? `|${baseLookups.map(() => '---:').join('|')}` : ''}|`,
+                    ...[...appFilteredEndpoints]
+                      .sort((a, b) => b.p95 - a.p95)
+                      .map((ep) => {
+                        const baseCols = baseLookups
+                          .map((bl) => {
+                            const be = bl.epMap.get(ep.endpoint);
+                            return be ? ` | ${Math.round(be.p95).toLocaleString()} (${pctStr(ep.p95, be.p95)})` : ' | —';
+                          })
+                          .join('');
+                        return `| ${ep.endpoint} | ${ep.samples.toLocaleString()} | ${Math.round(ep.p95).toLocaleString()} | ${ep.errorPct.toFixed(2)}%${baseCols} |`;
+                      }),
+                  ];
+                  try {
+                    await navigator.clipboard.writeText(lines.join('\n'));
+                    setCopiedMd(true);
+                    window.setTimeout(() => setCopiedMd(false), 1800);
+                  } catch {
+                    // ignore clipboard errors
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  copiedMd
+                    ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                    : 'border-[#1F2937] bg-[#0B0F19] text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]'
+                }`}
+              >
+                {copiedMd ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedMd ? 'Copied Markdown' : 'Copy Markdown'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const escCsv = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                  const header = [
+                    'Transaction',
+                    'Scenario',
+                    'Samples',
+                    'Avg_ms',
+                    'P95_ms',
+                    'Error_Pct',
+                    ...baseLookups.flatMap((b) => [`${b.tag}_P95_ms`, `${b.tag}_Delta_Pct`]),
+                  ];
+                  const rows = [...appFilteredEndpoints]
+                    .sort((a, b) => b.p95 - a.p95)
+                    .map((ep) => [
+                      ep.endpoint,
+                      ep.scenario || '',
+                      ep.samples,
+                      ep.avg,
+                      ep.p95,
+                      ep.errorPct,
+                      ...baseLookups.flatMap((bl) => {
+                        const be = bl.epMap.get(ep.endpoint);
+                        const pct = be && be.p95 > 0 ? (((ep.p95 - be.p95) / be.p95) * 100).toFixed(1) : '';
+                        return [be ? be.p95 : '', pct];
+                      }),
+                    ]);
+                  const csv = [header, ...rows].map((r) => r.map(escCsv).join(',')).join('\n');
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `Perf-Delta_Compare_${shortBaseTag(run).replace('#', '')}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1.5 rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
           {/* Application Health Matrix */}
           <div className="rounded-lg border border-[#1F2937] bg-[#111827] overflow-hidden lg:col-span-7">
             <div className="flex items-center justify-between border-b border-[#1F2937] px-3.5 py-2.5">
@@ -782,11 +922,283 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
               </div>
             )}
           </div>
+          </div>
+
+          {/* Row 2: Side-by-Side Scenario Comparison */}
+          {appFilteredScenarios.length > 0 && (
+            <div className="rounded-lg border border-[#1F2937] bg-[#111827] overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[#1F2937] px-3.5 py-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                  Scenario P95 Comparison ({appFilteredScenarios.length})
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1F2937] bg-[#0B0F19]/60 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                      <th className="px-3 py-2">Scenario</th>
+                      <th className="px-3 py-2 text-right">Requests</th>
+                      <th className="px-3 py-2 text-right">Current P95</th>
+                      {baseLookups.map((bl) => (
+                        <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                          vs {bl.tag}
+                        </th>
+                      ))}
+                      <th className="px-3 py-2 text-right">Error %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1F2937]/70">
+                    {appFilteredScenarios.map((sc) => (
+                      <tr key={`${sc.appName}|${sc.scenario}`} className="hover:bg-[#1F2937]/40">
+                        <td className="metric-num px-3 py-2 font-medium text-[#F9FAFB]">{sc.scenario}</td>
+                        <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
+                          {sc.samples.toLocaleString()}
+                        </td>
+                        <td className="metric-num px-3 py-2 text-right font-semibold text-[#F59E0B]">
+                          {sc.p95.toLocaleString()} ms
+                        </td>
+                        {baseLookups.map((bl) => {
+                          const bSc = bl.scMap.get(`${sc.appName}|${sc.scenario}`);
+                          return (
+                            <td key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                              {bSc && (
+                                <span className="metric-num mr-1.5 text-[10.5px] text-[#9CA3AF]">
+                                  {Math.round(bSc.p95).toLocaleString()}
+                                </span>
+                              )}
+                              <InlineDelta cur={sc.p95} base={bSc?.p95} lowerIsBetter={true} />
+                            </td>
+                          );
+                        })}
+                        <td
+                          className={`metric-num px-3 py-2 text-right font-semibold ${
+                            sc.errorPct > 0 ? 'text-[#EF4444]' : 'text-[#10B981]'
+                          }`}
+                        >
+                          {sc.errorPct.toFixed(2)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Row 3: Side-by-Side Transaction Comparison */}
+          <div className="rounded-lg border border-[#1F2937] bg-[#111827] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] px-3.5 py-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                Transaction P95 Comparison ({filteredEndpoints.length})
+              </h3>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter transactions..."
+                  className="w-52 rounded-md border border-[#1F2937] bg-[#0B0F19] py-1 pl-8 pr-2.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#1F2937] bg-[#0B0F19]/60 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                    <th className="px-3 py-2">Transaction</th>
+                    <th className="px-3 py-2 text-right">Samples</th>
+                    <th className="px-3 py-2 text-right">Current P95</th>
+                    {baseLookups.map((bl) => (
+                      <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                        vs {bl.tag}
+                      </th>
+                    ))}
+                    <th className="px-3 py-2 text-right">Error %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1F2937]/70">
+                  {filteredEndpoints.map((ep) => (
+                    <tr
+                      key={`cmp-${ep.appName || ''}-${ep.scenario || ''}-${ep.endpoint}`}
+                      onClick={() => onSelectTransaction?.(ep)}
+                      className={`hover:bg-[#1F2937]/40 ${onSelectTransaction ? 'cursor-pointer' : ''}`}
+                      title={onSelectTransaction ? 'Click to open transaction timeline drilldown' : undefined}
+                    >
+                      <td className="metric-num max-w-[300px] truncate px-3 py-2 font-medium text-[#F9FAFB]">
+                        {ep.endpoint}
+                      </td>
+                      <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
+                        {ep.samples.toLocaleString()}
+                      </td>
+                      <td className="metric-num px-3 py-2 text-right font-semibold text-[#F59E0B]">
+                        {ep.p95.toLocaleString()} ms
+                      </td>
+                      {baseLookups.map((bl) => {
+                        const bEp = bl.epMap.get(ep.endpoint);
+                        return (
+                          <td key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                            {bEp && (
+                              <span className="metric-num mr-1.5 text-[10.5px] text-[#9CA3AF]">
+                                {Math.round(bEp.p95).toLocaleString()}
+                              </span>
+                            )}
+                            <InlineDelta cur={ep.p95} base={bEp?.p95} lowerIsBetter={true} />
+                          </td>
+                        );
+                      })}
+                      <td
+                        className={`metric-num px-3 py-2 text-right font-semibold ${
+                          ep.errorPct > 0 ? 'text-[#EF4444]' : 'text-[#10B981]'
+                        }`}
+                      >
+                        {ep.errorPct.toFixed(2)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
       {/* Main Content Grid (Split / Transactions / Errors) */}
       {(viewMode === 'split' || viewMode === 'endpoints' || viewMode === 'errors') && (
+        <div className="space-y-3">
+          {/* Transaction P95 Comparison Bar Chart (Top 12 Slowest) */}
+          {viewMode === 'endpoints' && filteredEndpoints.length > 0 && (
+            <div
+              ref={txBarChartRef}
+              className="rounded-lg border border-[#1F2937] bg-[#111827] overflow-hidden"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] px-3.5 py-2">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="h-3.5 w-3.5 text-[#06B6D4]" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                    Top {Math.min(12, filteredEndpoints.length)} Slowest Transactions — P95 Comparison (ms)
+                  </h3>
+                </div>
+                <div className="no-print flex items-center gap-2">
+                  {showTxChart && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await copyChartContainerAsPng(
+                          txBarChartRef.current,
+                          'Transaction P95 Comparison',
+                          theme
+                        );
+                        if (res === 'copied' || res === 'downloaded') {
+                          setBarCopyState(res);
+                          window.setTimeout(() => setBarCopyState('idle'), 1800);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10px] font-medium text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+                    >
+                      {barCopyState === 'idle' ? (
+                        <>
+                          <Camera className="h-3 w-3" />
+                          PNG
+                        </>
+                      ) : (
+                        <>
+                          <Check className="h-3 w-3 text-[#10B981]" />
+                          {barCopyState === 'copied' ? 'Copied' : 'Saved'}
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowTxChart((v) => !v)}
+                    className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10px] font-medium text-[#9CA3AF] hover:text-[#F9FAFB]"
+                  >
+                    {showTxChart ? 'Hide Chart' : 'Show Chart'}
+                  </button>
+                </div>
+              </div>
+              {showTxChart && (() => {
+                const top12 = [...filteredEndpoints]
+                  .sort((a, b) => b.p95 - a.p95)
+                  .slice(0, 12)
+                  .map((ep) => {
+                    const row: Record<string, string | number> = {
+                      name: ep.endpoint.length > 34 ? `${ep.endpoint.slice(0, 32)}…` : ep.endpoint,
+                      fullName: ep.endpoint,
+                      current: Math.round(ep.p95),
+                    };
+                    baseLookups.forEach((bl, idx) => {
+                      const bEp = bl.epMap.get(ep.endpoint);
+                      if (bEp) row[`base_${idx}`] = Math.round(bEp.p95);
+                    });
+                    return row;
+                  });
+                const chartH = Math.max(220, top12.length * (baseLookups.length > 1 ? 34 : 28));
+                return (
+                  <div className="p-3" style={{ height: chartH }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={top12}
+                        layout="vertical"
+                        margin={{ top: 4, right: 24, left: 10, bottom: 4 }}
+                      >
+                        <CartesianGrid
+                          stroke={isLight ? '#E2E8F0' : '#1F2937'}
+                          strokeDasharray="3 3"
+                          horizontal={false}
+                        />
+                        <XAxis
+                          type="number"
+                          tick={{ fill: isLight ? '#64748B' : '#9CA3AF', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          type="category"
+                          dataKey="name"
+                          width={215}
+                          tick={{ fill: isLight ? '#334155' : '#D1D5DB', fontSize: 10, fontFamily: 'JetBrains Mono' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          cursor={{ fill: isLight ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.04)' }}
+                          contentStyle={{
+                            backgroundColor: isLight ? '#FFFFFF' : '#0B0F19',
+                            borderColor: isLight ? '#CBD5E1' : '#374151',
+                            fontSize: 11,
+                            borderRadius: 6,
+                          }}
+                          formatter={(val: number, name: string) => [`${Number(val).toLocaleString()} ms`, name]}
+                        />
+                        {rtEnabled && (
+                          <ReferenceLine
+                            x={run.sla.p95Ms}
+                            stroke="#EF4444"
+                            strokeDasharray="4 4"
+                            strokeWidth={1.5}
+                          />
+                        )}
+                        <Bar dataKey="current" name={`Current (${shortBaseTag(run)})`} fill="#F59E0B" radius={[0, 3, 3, 0]} isAnimationActive={false} />
+                        {baseLookups.map((bl, idx) => (
+                          <Bar
+                            key={bl.run.id}
+                            dataKey={`base_${idx}`}
+                            name={bl.tag}
+                            fill={COMPARE_BAR_COLORS[idx % COMPARE_BAR_COLORS.length]}
+                            radius={[0, 3, 3, 0]}
+                            isAnimationActive={false}
+                          />
+                        ))}
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
         <div
           className={`grid grid-cols-1 gap-3 ${
             viewMode === 'split' ? 'xl:grid-cols-12' : ''
@@ -852,11 +1264,13 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                       return (
                         <tr
                           key={`${ep.appName || ''}-${ep.scenario || ''}-${ep.endpoint}`}
-                          className={`transition-colors ${
+                          onClick={() => onSelectTransaction?.(ep)}
+                          className={`transition-colors ${onSelectTransaction ? 'cursor-pointer' : ''} ${
                             rowBreach
                               ? 'bg-[#EF4444]/[0.08] hover:bg-[#EF4444]/[0.14]'
                               : 'hover:bg-[#1F2937]/40'
                           }`}
+                          title={onSelectTransaction ? 'Click to open transaction timeline drilldown' : undefined}
                         >
                           <td
                             className={`metric-num max-w-[280px] truncate px-3 py-2 font-medium text-[#F9FAFB] ${
@@ -1033,6 +1447,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
               </div>
             </div>
           )}
+        </div>
         </div>
       )}
     </section>

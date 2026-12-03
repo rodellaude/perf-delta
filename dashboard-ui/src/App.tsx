@@ -10,10 +10,11 @@
  *  - Admin authentication hydration (`/api/auth/status`) and role-gated views
  *  - Pure-TS offline Static HTML report export (`exportStaticHtmlReport`)
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertOctagon, ArrowRight, Flame } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertOctagon, ArrowRight, Flame, Loader2 } from 'lucide-react';
 import { MOCK_TEST_RUNS } from './data/mockPerformanceData';
 import {
+  EndpointMetric,
   PerformanceTestRun,
   TelemetryPoint,
   VaultExportPayload,
@@ -26,15 +27,33 @@ import { AiSummaryPayload, ExecutiveSummaryBanner } from './components/Executive
 import { KpiSummaryRow } from './components/KpiSummaryRow';
 import { TelemetryChartsRow } from './components/TelemetryChartsRow';
 import { EndpointAndErrorsSection } from './components/EndpointAndErrorsSection';
-import { ErrorsDiagnosticsView } from './components/ErrorsDiagnosticsView';
-import { GlossaryView } from './components/GlossaryView';
-import { TrendsView } from './components/TrendsView';
-import { RegisterRunView } from './components/RegisterRunView';
-import { DatabaseExplorerView } from './components/DatabaseExplorerView';
-import { SettingsView } from './components/SettingsView';
 import { LoginModal } from './components/LoginModal';
 import { computeFallbackApdex } from './utils/executiveSummary';
-import { exportStaticHtmlReport } from './utils/staticHtmlExport';
+import { readOfflineReportPayload } from './utils/offlineData';
+
+const ErrorsDiagnosticsView = lazy(() =>
+  import('./components/ErrorsDiagnosticsView').then((m) => ({ default: m.ErrorsDiagnosticsView }))
+);
+const GlossaryView = lazy(() =>
+  import('./components/GlossaryView').then((m) => ({ default: m.GlossaryView }))
+);
+const TrendsView = lazy(() =>
+  import('./components/TrendsView').then((m) => ({ default: m.TrendsView }))
+);
+const RegisterRunView = lazy(() =>
+  import('./components/RegisterRunView').then((m) => ({ default: m.RegisterRunView }))
+);
+const DatabaseExplorerView = lazy(() =>
+  import('./components/DatabaseExplorerView').then((m) => ({ default: m.DatabaseExplorerView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const TransactionDrilldownDrawer = lazy(() =>
+  import('./components/TransactionDrilldownDrawer').then((m) => ({
+    default: m.TransactionDrilldownDrawer,
+  }))
+);
 
 function matchesMultiFilter(val: string | undefined, filter: MultiFilterState): boolean {
   if (filter.values.length === 0) return true;
@@ -244,22 +263,43 @@ function readInitialUrlState() {
 }
 
 export const App: React.FC = () => {
-  // Hydrate initial state from URL query params once on mount.
+  const offlineData = useMemo(() => readOfflineReportPayload(), []);
+  const isOffline = Boolean(offlineData);
+
+  // Hydrate initial state from URL query params once on mount (or embedded offline payload).
   // `skipNextRunResetRef` prevents the initial `selectedRunId` assignment from wiping
   // URL-hydrated global filters when a user opens a shared filtered link.
   const initialUrlRef = useRef(readInitialUrlState());
   const skipNextRunResetRef = useRef(true);
-  const runsLoadedRef = useRef(false);
+  const runsLoadedRef = useRef(isOffline);
 
-  const [runs, setRuns] = useState<PerformanceTestRun[]>(MOCK_TEST_RUNS);
-  const [selectedRunId, setSelectedRunId] = useState<string>(MOCK_TEST_RUNS[0].id);
-  const [baselineRunIds, setBaselineRunIds] = useState<string[]>([]);
-  const [appFilter, setAppFilter] = useState<MultiFilterState>(initialUrlRef.current.appFilter);
-  const [scenarioFilter, setScenarioFilter] = useState<MultiFilterState>(initialUrlRef.current.scenarioFilter);
-  const [endpointFilter, setEndpointFilter] = useState<MultiFilterState>(initialUrlRef.current.endpointFilter);
-  const [scopedTimeSeries, setScopedTimeSeries] = useState<TelemetryPoint[] | null>(null);
-  const [scopedBaseTimeSeriesMap, setScopedBaseTimeSeriesMap] = useState<Record<string, TelemetryPoint[]>>({});
-  const [activeTab, setActiveTab] = useState<DashboardTab>(initialUrlRef.current.tab);
+  const [runs, setRuns] = useState<PerformanceTestRun[]>(
+    offlineData?.runs && offlineData.runs.length > 0 ? offlineData.runs : MOCK_TEST_RUNS
+  );
+  const [selectedRunId, setSelectedRunId] = useState<string>(
+    offlineData?.selectedRunId || MOCK_TEST_RUNS[0].id
+  );
+  const [baselineRunIds, setBaselineRunIds] = useState<string[]>(
+    offlineData?.baselineRunIds || []
+  );
+  const [appFilter, setAppFilter] = useState<MultiFilterState>(
+    offlineData?.scope?.appFilter || initialUrlRef.current.appFilter
+  );
+  const [scenarioFilter, setScenarioFilter] = useState<MultiFilterState>(
+    offlineData?.scope?.scenarioFilter || initialUrlRef.current.scenarioFilter
+  );
+  const [endpointFilter, setEndpointFilter] = useState<MultiFilterState>(
+    offlineData?.scope?.endpointFilter || initialUrlRef.current.endpointFilter
+  );
+  const [scopedTimeSeries, setScopedTimeSeries] = useState<TelemetryPoint[] | null>(
+    offlineData?.scopedTimeSeries ?? null
+  );
+  const [scopedBaseTimeSeriesMap, setScopedBaseTimeSeriesMap] = useState<
+    Record<string, TelemetryPoint[]>
+  >(offlineData?.scopedBaseTimeSeriesMap ?? {});
+  const [activeTab, setActiveTab] = useState<DashboardTab>(
+    isOffline ? 'overview' : initialUrlRef.current.tab
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('perf-delta-sidebar-collapsed') === 'true';
@@ -267,13 +307,20 @@ export const App: React.FC = () => {
       return false;
     }
   });
-  const [apiMode, setApiMode] = useState<'live-duckdb-agg' | 'live-duckdb' | 'cached-json' | 'mock-only'>('mock-only');
+  const [apiMode, setApiMode] = useState<'live-duckdb-agg' | 'live-duckdb' | 'cached-json' | 'mock-only'>(
+    isOffline ? 'cached-json' : 'mock-only'
+  );
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
   const [setupRequired, setSetupRequired] = useState<boolean>(false);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
-  const [activeAiSummary, setActiveAiSummary] = useState<AiSummaryPayload | null>(null);
+  const [activeAiSummary, setActiveAiSummary] = useState<AiSummaryPayload | null>(
+    offlineData?.aiSummary?.payload ?? null
+  );
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (offlineData?.theme === 'light' || offlineData?.theme === 'dark') {
+      return offlineData.theme;
+    }
     try {
       const saved = window.localStorage.getItem('perf-delta-ui-theme');
       if (saved === 'light' || saved === 'dark') return saved;
@@ -282,6 +329,12 @@ export const App: React.FC = () => {
     }
     return 'dark';
   });
+
+  const [drilldownEndpoint, setDrilldownEndpoint] = useState<EndpointMetric | null>(null);
+
+  useEffect(() => {
+    setDrilldownEndpoint(null);
+  }, [selectedRunId]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -390,10 +443,12 @@ export const App: React.FC = () => {
   }, [applyInitialSelection]);
 
   useEffect(() => {
+    if (isOffline) return;
     loadVaultRuns(false);
-  }, [loadVaultRuns]);
+  }, [loadVaultRuns, isOffline]);
 
   useEffect(() => {
+    if (isOffline) return;
     let cancelled = false;
     async function checkAuth() {
       try {
@@ -480,14 +535,14 @@ export const App: React.FC = () => {
   }, [selectedRunId, baselineRunIds, activeTab, appFilter, scenarioFilter, endpointFilter]);
 
   useEffect(() => {
-    if (!runsLoadedRef.current) return;
+    if (isOffline || !runsLoadedRef.current) return;
     try {
       const nextUrl = buildShareUrl();
       window.history.replaceState(null, '', nextUrl);
     } catch {
       // ignore history errors
     }
-  }, [buildShareUrl]);
+  }, [buildShareUrl, isOffline]);
 
   const handleShareLink = useCallback(async () => {
     const shareUrl = buildShareUrl();
@@ -506,6 +561,7 @@ export const App: React.FC = () => {
     endpointFilter.values.length > 0;
 
   useEffect(() => {
+    if (isOffline) return;
     if (!hasGlobalFilter || rawSelectedRun.source !== 'duckdb-vault') {
       setScopedTimeSeries(null);
       setScopedBaseTimeSeriesMap({});
@@ -706,12 +762,20 @@ export const App: React.FC = () => {
     endpointFilter,
   })}`;
 
-  const handleExportStaticHtml = () => {
-    exportStaticHtmlReport({
+  const handleExportStaticHtml = async () => {
+    const { exportStaticHtmlReport } = await import('./utils/staticHtmlExport');
+    await exportStaticHtmlReport({
       run: selectedRun,
       baselineRun,
       baselineRuns,
       vaultRuns: scopedVaultRuns,
+      allRuns: runs,
+      selectedRunId: rawSelectedRun.id,
+      baselineRunIds,
+      scopedTimeSeries,
+      scopedBaseTimeSeriesMap,
+      scope: { appFilter, scenarioFilter, endpointFilter },
+      scopeKey,
       visibleSeries,
       scopeLabel,
       theme,
@@ -738,6 +802,7 @@ export const App: React.FC = () => {
         adminUsername={adminUsername}
         onOpenLogin={() => setLoginModalOpen(true)}
         onLogout={handleLogout}
+        offlineMode={isOffline}
       />
 
       <div className="flex flex-col md:flex-row">
@@ -789,7 +854,9 @@ export const App: React.FC = () => {
               <span>
                 Source:{' '}
                 <span className="metric-num text-[#06B6D4]">
-                  {selectedRun.source === 'duckdb-vault'
+                  {isOffline
+                    ? `Offline Snapshot (${offlineData?.exportedAt?.replace('T', ' ').slice(0, 16) || 'static'} UTC)`
+                    : selectedRun.source === 'duckdb-vault'
                     ? apiMode === 'live-duckdb-agg'
                       ? 'DuckDB Vault (Pre-Aggregated)'
                       : apiMode === 'live-duckdb'
@@ -839,6 +906,8 @@ export const App: React.FC = () => {
                 scopeKey={scopeKey}
                 isAdmin={isAdmin}
                 onActiveAiChange={setActiveAiSummary}
+                offlineMode={isOffline}
+                initialAiSummary={offlineData?.aiSummary}
               />
 
               <KpiSummaryRow
@@ -885,7 +954,8 @@ export const App: React.FC = () => {
                         <tr
                           key={`${ep.appName || ''}-${ep.scenario || ''}-${ep.endpoint}`}
                           className="hover:bg-[#1F2937]/40 cursor-pointer"
-                          onClick={() => setActiveTab('transactions')}
+                          onClick={() => setDrilldownEndpoint(ep)}
+                          title="Click to inspect transaction timeline and errors"
                         >
                           <td className="metric-num max-w-[280px] truncate px-3 py-1.5 font-medium text-[#F9FAFB]">
                             {ep.endpoint}
@@ -980,6 +1050,7 @@ export const App: React.FC = () => {
               assertionFailures={selectedRun.assertionFailures}
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="applications"
+              theme={theme}
             />
           )}
 
@@ -1000,6 +1071,8 @@ export const App: React.FC = () => {
               assertionFailures={selectedRun.assertionFailures}
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="endpoints"
+              theme={theme}
+              onSelectTransaction={setDrilldownEndpoint}
             />
           )}
 
@@ -1020,6 +1093,7 @@ export const App: React.FC = () => {
               assertionFailures={selectedRun.assertionFailures}
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="scenarios"
+              theme={theme}
             />
           )}
 
@@ -1040,65 +1114,91 @@ export const App: React.FC = () => {
               assertionFailures={selectedRun.assertionFailures}
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="compare"
-            />
-          )}
-
-          {/* TAB 5: HISTORICAL TRENDS */}
-          {activeTab === 'trends' && (
-            <TrendsView
-              vaultRuns={scopedVaultRuns}
-              activeRunId={rawSelectedRun.id}
               theme={theme}
+              onSelectTransaction={setDrilldownEndpoint}
             />
           )}
 
-          {/* TAB 6: ERRORS & DIAGNOSTICS */}
-          {activeTab === 'errors' && (
-            <ErrorsDiagnosticsView
-              timeSeries={visibleSeries}
-              httpErrors={selectedRun.httpErrors}
-              assertionFailures={selectedRun.assertionFailures}
-              errorDetails={rawSelectedRun.errorDetails}
-              theme={theme}
-            />
-          )}
+          {/* LAZY SECONDARY & ADMIN TABS */}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 rounded-lg border border-[#1F2937] bg-[#111827] py-16 text-xs text-[#9CA3AF]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#06B6D4]" />
+                Loading view...
+              </div>
+            }
+          >
+            {/* TAB 5: HISTORICAL TRENDS */}
+            {activeTab === 'trends' && (
+              <TrendsView
+                vaultRuns={scopedVaultRuns}
+                activeRunId={rawSelectedRun.id}
+                theme={theme}
+              />
+            )}
 
-          {/* TAB 6: GLOSSARY */}
-          {activeTab === 'glossary' && <GlossaryView />}
+            {/* TAB 6: ERRORS & DIAGNOSTICS */}
+            {activeTab === 'errors' && (
+              <ErrorsDiagnosticsView
+                timeSeries={visibleSeries}
+                httpErrors={selectedRun.httpErrors}
+                assertionFailures={selectedRun.assertionFailures}
+                errorDetails={rawSelectedRun.errorDetails}
+                theme={theme}
+              />
+            )}
 
-          {/* TAB 7: REGISTER RUN (Admin only) */}
-          {activeTab === 'register' && isAdmin && (
-            <RegisterRunView
-              vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
-              onRunRegistered={async () => {
-                await loadVaultRuns(true);
-              }}
-              onOpenRun={(runId) => {
-                const matched = matchRunByParam(runs, runId);
-                setSelectedRunId(matched || runId);
-                setActiveTab('overview');
-              }}
-            />
-          )}
+            {/* TAB 6: GLOSSARY */}
+            {activeTab === 'glossary' && <GlossaryView />}
 
-          {/* TAB 8: DB EXPLORER (Admin only) */}
-          {activeTab === 'database' && isAdmin && (
-            <DatabaseExplorerView
-              currentRunId={rawSelectedRun.id}
-              baselineRunId={baselineRunIds[0] || ''}
-            />
-          )}
+            {/* TAB 7: REGISTER RUN (Admin only) */}
+            {activeTab === 'register' && isAdmin && (
+              <RegisterRunView
+                vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
+                onRunRegistered={async () => {
+                  await loadVaultRuns(true);
+                }}
+                onOpenRun={(runId) => {
+                  const matched = matchRunByParam(runs, runId);
+                  setSelectedRunId(matched || runId);
+                  setActiveTab('overview');
+                }}
+              />
+            )}
 
-          {/* TAB 9: SETTINGS (Admin only) */}
-          {activeTab === 'settings' && isAdmin && (
-            <SettingsView
-              vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
-              onSettingsSaved={() => loadVaultRuns(true)}
-              onOpenRegisterView={() => setActiveTab('register')}
-            />
-          )}
+            {/* TAB 8: DB EXPLORER (Admin only) */}
+            {activeTab === 'database' && isAdmin && (
+              <DatabaseExplorerView
+                currentRunId={rawSelectedRun.id}
+                baselineRunId={baselineRunIds[0] || ''}
+              />
+            )}
+
+            {/* TAB 9: SETTINGS (Admin only) */}
+            {activeTab === 'settings' && isAdmin && (
+              <SettingsView
+                vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
+                onSettingsSaved={() => loadVaultRuns(true)}
+                onOpenRegisterView={() => setActiveTab('register')}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
+
+      <Suspense fallback={null}>
+        {drilldownEndpoint && (
+          <TransactionDrilldownDrawer
+            endpoint={drilldownEndpoint}
+            run={selectedRun}
+            baselineRuns={baselineRuns}
+            rawErrorDetails={rawSelectedRun.errorDetails}
+            theme={theme}
+            onClose={() => setDrilldownEndpoint(null)}
+            offlineMode={isOffline}
+          />
+        )}
+      </Suspense>
 
       <LoginModal
         open={loginModalOpen}

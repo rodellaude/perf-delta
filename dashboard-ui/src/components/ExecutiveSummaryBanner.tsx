@@ -53,6 +53,8 @@ interface ExecutiveSummaryBannerProps {
   scopeKey: string;
   isAdmin: boolean;
   onActiveAiChange?: (ai: AiSummaryPayload | null) => void;
+  offlineMode?: boolean;
+  initialAiSummary?: { scopeKey: string; payload: AiSummaryPayload | null } | null;
 }
 
 function renderBoldText(text: string): React.ReactNode {
@@ -77,13 +79,23 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
   scopeKey,
   isAdmin,
   onActiveAiChange,
+  offlineMode = false,
+  initialAiSummary,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [preferDeterministic, setPreferDeterministic] = useState(false);
   const [, setCacheTick] = useState(0);
-  const aiCacheRef = useRef<Map<string, AiSummaryPayload>>(new Map());
+  const aiCacheRef = useRef<Map<string, AiSummaryPayload>>(
+    (() => {
+      const m = new Map<string, AiSummaryPayload>();
+      if (initialAiSummary?.scopeKey && initialAiSummary.payload) {
+        m.set(initialAiSummary.scopeKey, initialAiSummary.payload);
+      }
+      return m;
+    })()
+  );
 
   // Admin-only direct manual edit & AI refinement state
   const [isEditing, setIsEditing] = useState(false);
@@ -105,6 +117,7 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
     setPreferDeterministic(false);
     setIsEditing(false);
     setShowRefine(false);
+    if (offlineMode) return;
     if (aiCacheRef.current.has(scopeKey)) return;
 
     async function loadSavedAi() {

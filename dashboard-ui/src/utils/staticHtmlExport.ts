@@ -7,8 +7,10 @@
  * inline SVG Telemetry & Trend charts with Copy PNG, searchable/sortable tables, and Glossary.
  */
 import { GLOSSARY_ENTRIES } from '../components/GlossaryView';
+import { EMPTY_MULTI_FILTER, MultiFilterState } from '../components/MultiSelectFilter';
 import { PerformanceTestRun, TelemetryPoint } from '../types/performance';
 import { computeFallbackApdex, synthesizeExecutiveSummary } from './executiveSummary';
+import { OFFLINE_DATA_PLACEHOLDER, OfflineReportPayload } from './offlineData';
 
 export interface StaticHtmlAiSummary {
   provider: string;
@@ -24,6 +26,17 @@ export interface StaticHtmlExportOptions {
   baselineRun: PerformanceTestRun | null;
   baselineRuns?: PerformanceTestRun[];
   vaultRuns?: PerformanceTestRun[];
+  allRuns?: PerformanceTestRun[];
+  selectedRunId?: string;
+  baselineRunIds?: string[];
+  scopedTimeSeries?: TelemetryPoint[] | null;
+  scopedBaseTimeSeriesMap?: Record<string, TelemetryPoint[]>;
+  scope?: {
+    appFilter: MultiFilterState;
+    scenarioFilter: MultiFilterState;
+    endpointFilter: MultiFilterState;
+  };
+  scopeKey?: string;
   visibleSeries: TelemetryPoint[];
   scopeLabel: string;
   theme: 'dark' | 'light';
@@ -253,28 +266,54 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       .join('');
   })();
   const summary = synthesizeExecutiveSummary(run, primaryBaseline, scopeLabel, extraBaselines);
-  const baseApdex = baselineRun ? computeFallbackApdex(baselineRun) : null;
+  const baseApdex = primaryBaseline ? computeFallbackApdex(primaryBaseline) : null;
   const apdexDelta = baseApdex ? Number((summary.apdex.score - baseApdex.score).toFixed(2)) : null;
 
   const displayParagraphs = aiSummary ? aiSummary.paragraphs : summary.paragraphs;
   const displayNextSteps =
     aiSummary && aiSummary.nextSteps.length > 0 ? aiSummary.nextSteps : summary.nextSteps;
 
-  const baseEpMap = new Map<string, number>();
-  if (baselineRun) {
-    for (const ep of baselineRun.endpoints) {
-      baseEpMap.set(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`, ep.p95);
-      if (!baseEpMap.has(ep.endpoint)) baseEpMap.set(ep.endpoint, ep.p95);
-    }
-  }
+  const baseColors = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
+  const shortCode = (r: PerformanceTestRun) => {
+    const m = r.name.match(/#([^\s]+)$/);
+    return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
+  };
 
-  const baseScenMap = new Map<string, number>();
-  if (baselineRun?.scenarios) {
-    for (const sc of baselineRun.scenarios) {
-      baseScenMap.set(`${sc.appName}|${sc.scenario}`, sc.p95);
-      if (!baseScenMap.has(sc.scenario)) baseScenMap.set(sc.scenario, sc.p95);
+  const baseEpMaps = effectiveBaselines.map((b) => {
+    const m = new Map<string, number>();
+    for (const ep of b.endpoints) {
+      m.set(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`, ep.p95);
+      if (!m.has(ep.endpoint)) m.set(ep.endpoint, ep.p95);
     }
-  }
+    return m;
+  });
+  const baseEpMap = baseEpMaps[0] ?? new Map<string, number>();
+
+  const baseScenMaps = effectiveBaselines.map((b) => {
+    const m = new Map<string, number>();
+    for (const sc of b.scenarios || []) {
+      m.set(`${sc.appName}|${sc.scenario}`, sc.p95);
+      if (!m.has(sc.scenario)) m.set(sc.scenario, sc.p95);
+    }
+    return m;
+  });
+
+  const fmtMultiKpiDeltas = (
+    current: number,
+    getter: (b: PerformanceTestRun) => number | null | undefined,
+    lowerIsBetter: boolean
+  ): string => {
+    if (effectiveBaselines.length === 0) return '';
+    if (effectiveBaselines.length === 1) {
+      return fmtDeltaPill(current, getter(effectiveBaselines[0]), lowerIsBetter);
+    }
+    return `<div class="kpi-deltas">${effectiveBaselines
+      .map((b, idx) => {
+        const dot = `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${baseColors[idx % baseColors.length]};margin-right:3px;"></span>`;
+        return `<span class="kpi-delta-item">${dot}<span class="muted">${esc(shortCode(b))}</span> ${fmtDeltaPill(current, getter(b), lowerIsBetter)}</span>`;
+      })
+      .join('')}</div>`;
+  };
 
   const rtEnabled = run.sla.rtEnabled !== false;
   const errEnabled = run.sla.errorEnabled !== false;
@@ -290,12 +329,6 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
     return p95B || errB;
   }).length;
   const totalErrors = run.httpErrors.reduce((acc, g) => acc + g.count, 0);
-
-  const baseColors = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
-  const shortCode = (r: PerformanceTestRun) => {
-    const m = r.name.match(/#([^\s]+)$/);
-    return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
-  };
 
   // Build Charts
   const chartLoad = buildSvgLineChart({
@@ -347,6 +380,16 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       ? '<span class="pill pill-fail">SLA FAIL</span>'
       : '<span class="pill pill-cyan">INFORMATIONAL</span>';
 
+  const txBaseHeadersHtml =
+    effectiveBaselines.length > 0
+      ? effectiveBaselines
+          .map((b, idx) => {
+            const dot = `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${baseColors[idx % baseColors.length]};margin-right:4px;"></span>`;
+            return `<th class="num">${dot}vs ${esc(shortCode(b))}</th>`;
+          })
+          .join('')
+      : '<th class="num">vs Base P95</th>';
+
   const txRowsHtml = sortedEps
     .map((ep) => {
       const p95B = ep.rtBreached !== undefined ? ep.rtBreached : rtEnabled && ep.p95 > ep.slaP95Ms;
@@ -355,9 +398,17 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
           ? ep.errorBreached
           : errEnabled && ep.errorPct > run.sla.errorRatePct;
       const breached = p95B || errB;
-      const baseP95 =
-        baseEpMap.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
-        baseEpMap.get(ep.endpoint);
+      const baseCells =
+        effectiveBaselines.length > 0
+          ? baseEpMaps
+              .map((m) => {
+                const bp =
+                  m.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
+                  m.get(ep.endpoint);
+                return `<td class="num">${fmtDeltaPill(ep.p95, bp, true)}</td>`;
+              })
+              .join('')
+          : '<td class="num"><span class="muted">—</span></td>';
       const statusHtml = !rtEnabled && !errEnabled
         ? '<span class="pill pill-neutral">INFO</span>'
         : breached
@@ -372,7 +423,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
           <td class="num ${p95B ? 'text-fail' : ''}"><strong>${ep.p95.toFixed(0)}</strong></td>
           <td class="num">${ep.p99.toFixed(0)}</td>
           <td class="num muted">${ep.slaP95Ms.toLocaleString()}</td>
-          <td class="num">${fmtDeltaPill(ep.p95, baseP95, true)}</td>
+          ${baseCells}
           <td class="num ${errB ? 'text-fail' : ''}">${ep.errorPct.toFixed(2)}%</td>
           <td class="num">${statusHtml}</td>
         </tr>
@@ -382,8 +433,15 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
 
   const scenRowsHtml = (run.scenarios || [])
     .map((sc) => {
-      const baseP95 =
-        baseScenMap.get(`${sc.appName}|${sc.scenario}`) ?? baseScenMap.get(sc.scenario);
+      const baseCells =
+        effectiveBaselines.length > 0
+          ? baseScenMaps
+              .map((m) => {
+                const bp = m.get(`${sc.appName}|${sc.scenario}`) ?? m.get(sc.scenario);
+                return `<td class="num">${fmtDeltaPill(sc.p95, bp, true)}</td>`;
+              })
+              .join('')
+          : '<td class="num"><span class="muted">—</span></td>';
       return `
         <tr>
           <td><strong>${esc(sc.scenario)}</strong><div class="muted-xs">${esc(sc.appName)}</div></td>
@@ -392,7 +450,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
           <td class="num">${sc.avg.toFixed(0)}</td>
           <td class="num">${sc.p90.toFixed(0)}</td>
           <td class="num"><strong>${sc.p95.toFixed(0)}</strong></td>
-          <td class="num">${fmtDeltaPill(sc.p95, baseP95, true)}</td>
+          ${baseCells}
           <td class="num ${sc.errorPct > 0 ? 'text-fail' : ''}">${sc.errorPct.toFixed(2)}%</td>
           <td class="num"><span class="pill ${sc.passedLabels === sc.totalLabels ? 'pill-pass' : 'pill-warn'}">${sc.passedLabels} / ${sc.totalLabels}</span></td>
         </tr>
@@ -400,9 +458,57 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
     })
     .join('');
 
+  const compareScenRowsHtml =
+    effectiveBaselines.length > 0
+      ? (run.scenarios || [])
+          .map((sc) => {
+            const cells = baseScenMaps
+              .map((m) => {
+                const bp = m.get(`${sc.appName}|${sc.scenario}`) ?? m.get(sc.scenario);
+                if (bp === undefined) return '<td class="num muted">—</td>';
+                return `<td class="num"><span class="muted">${Math.round(bp).toLocaleString()} ms</span> ${fmtDeltaPill(sc.p95, bp, true)}</td>`;
+              })
+              .join('');
+            return `
+              <tr>
+                <td><strong>${esc(sc.scenario)}</strong><div class="muted-xs">${esc(sc.appName)}</div></td>
+                <td class="num"><strong>${Math.round(sc.p95).toLocaleString()} ms</strong></td>
+                ${cells}
+                <td class="num ${sc.errorPct > 0 ? 'text-fail' : ''}">${sc.errorPct.toFixed(2)}%</td>
+              </tr>
+            `;
+          })
+          .join('')
+      : '';
+
+  const compareTxRowsHtml =
+    effectiveBaselines.length > 0
+      ? sortedEps
+          .map((ep) => {
+            const cells = baseEpMaps
+              .map((m) => {
+                const bp =
+                  m.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
+                  m.get(ep.endpoint);
+                if (bp === undefined) return '<td class="num muted">—</td>';
+                return `<td class="num"><span class="muted">${Math.round(bp).toLocaleString()} ms</span> ${fmtDeltaPill(ep.p95, bp, true)}</td>`;
+              })
+              .join('');
+            return `
+              <tr>
+                <td class="mono-sm"><strong>${esc(ep.endpoint)}</strong>${ep.scenario ? `<div class="muted-xs">${esc(ep.scenario)}</div>` : ''}</td>
+                <td class="num"><strong>${Math.round(ep.p95).toLocaleString()} ms</strong></td>
+                ${cells}
+                <td class="num ${ep.errorPct > 0 ? 'text-fail' : ''}">${ep.errorPct.toFixed(2)}%</td>
+              </tr>
+            `;
+          })
+          .join('')
+      : '';
+
   const baseAppMap = new Map<string, { p95: number; throughput: number }>();
-  if (baselineRun?.apps) {
-    for (const ba of baselineRun.apps) {
+  if (primaryBaseline?.apps) {
+    for (const ba of primaryBaseline.apps) {
       baseAppMap.set(ba.appName, { p95: ba.p95, throughput: ba.throughput });
     }
   }
@@ -620,6 +726,8 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
     .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
     .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
     .kpi-val { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    .kpi-deltas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .kpi-delta-item { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; }
     .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
     .pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .pill-pass { background: rgba(16,185,129,.16); color: #34D399; border: 1px solid rgba(16,185,129,.35); }
@@ -681,7 +789,13 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       </div>
       <div class="meta-line">
         <span>Run: <strong>${esc(run.name)}</strong></span>
-        ${baselineRun ? `<span>Baseline: <strong>${esc(baselineRun.name)}</strong></span>` : ''}
+        ${
+          effectiveBaselines.length > 1
+            ? `<span>Baselines (${effectiveBaselines.length}): <strong>${esc(effectiveBaselines.map((b) => shortCode(b)).join(', '))}</strong></span>`
+            : primaryBaseline
+            ? `<span>Baseline: <strong>${esc(primaryBaseline.name)}</strong></span>`
+            : ''
+        }
         <span>Scope: <strong>${esc(scopeLabel)}</strong></span>
         <span>Duration: <strong>${run.durationMinutes} min</strong></span>
       </div>
@@ -709,9 +823,9 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
             <span class="nav-btn-left"><span class="nav-icon">▤</span><span class="nav-label">Transactions</span></span>
             <span class="nav-badge ${breachCount > 0 ? 'danger' : ''}">${breachCount > 0 ? `${breachCount}!` : run.endpoints.length}</span>
           </button>
-          <button class="nav-btn" onclick="showTab('compare', this)" title="${baselineRun ? 'Compare vs Base' : 'App Health'}">
-            <span class="nav-btn-left"><span class="nav-icon">⇄</span><span class="nav-label">${baselineRun ? 'Compare vs Base' : 'App Health'}</span></span>
-            ${baselineRun ? '<span class="nav-badge cyan">Δ</span>' : ''}
+          <button class="nav-btn" onclick="showTab('compare', this)" title="${effectiveBaselines.length > 0 ? 'Compare vs Base' : 'App Health'}">
+            <span class="nav-btn-left"><span class="nav-icon">⇄</span><span class="nav-label">${effectiveBaselines.length > 0 ? 'Compare vs Base' : 'App Health'}</span></span>
+            ${effectiveBaselines.length > 0 ? `<span class="nav-badge cyan">${effectiveBaselines.length > 1 ? effectiveBaselines.length : 'Δ'}</span>` : ''}
           </button>
           ${
             chronoVaultRuns.length >= 2
@@ -880,22 +994,26 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       <div class="grid-4">
         <div class="kpi">
           <div class="kpi-label">Peak Virtual Users</div>
-          <div class="kpi-val">${run.summary.peakVUs.toLocaleString()} ${fmtDeltaPill(run.summary.peakVUs, baselineRun?.summary.peakVUs, false)}</div>
+          <div class="kpi-val">${run.summary.peakVUs.toLocaleString()} ${effectiveBaselines.length === 1 ? fmtDeltaPill(run.summary.peakVUs, primaryBaseline?.summary.peakVUs, false) : ''}</div>
+          ${effectiveBaselines.length > 1 ? fmtMultiKpiDeltas(run.summary.peakVUs, (b) => b.summary.peakVUs, false) : ''}
           <div class="kpi-sub">Total Requests: ${run.summary.totalRequests.toLocaleString()}</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Avg Throughput</div>
-          <div class="kpi-val">${run.summary.avgThroughputRps.toFixed(2)} <span style="font-size:12px;color:var(--muted);">req/s</span> ${fmtDeltaPill(run.summary.avgThroughputRps, baselineRun?.summary.avgThroughputRps, false)}</div>
+          <div class="kpi-val">${run.summary.avgThroughputRps.toFixed(2)} <span style="font-size:12px;color:var(--muted);">req/s</span> ${effectiveBaselines.length === 1 ? fmtDeltaPill(run.summary.avgThroughputRps, primaryBaseline?.summary.avgThroughputRps, false) : ''}</div>
+          ${effectiveBaselines.length > 1 ? fmtMultiKpiDeltas(run.summary.avgThroughputRps, (b) => b.summary.avgThroughputRps, false) : ''}
           <div class="kpi-sub">Duration: ${run.durationMinutes} min</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">P95 Response Time</div>
-          <div class="kpi-val">${run.summary.p95ResponseTimeMs.toLocaleString()} <span style="font-size:12px;color:var(--muted);">ms</span> ${fmtDeltaPill(run.summary.p95ResponseTimeMs, baselineRun?.summary.p95ResponseTimeMs, true)}</div>
+          <div class="kpi-val">${run.summary.p95ResponseTimeMs.toLocaleString()} <span style="font-size:12px;color:var(--muted);">ms</span> ${effectiveBaselines.length === 1 ? fmtDeltaPill(run.summary.p95ResponseTimeMs, primaryBaseline?.summary.p95ResponseTimeMs, true) : ''}</div>
+          ${effectiveBaselines.length > 1 ? fmtMultiKpiDeltas(run.summary.p95ResponseTimeMs, (b) => b.summary.p95ResponseTimeMs, true) : ''}
           <div class="kpi-sub">SLA Target: ${run.sla.p95Ms.toLocaleString()} ms (${breachCount} breaches)</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Error Rate</div>
-          <div class="kpi-val ${run.summary.errorRatePct > 0 ? 'text-fail' : ''}">${run.summary.errorRatePct.toFixed(2)}% ${fmtDeltaPill(run.summary.errorRatePct, baselineRun?.summary.errorRatePct, true)}</div>
+          <div class="kpi-val ${run.summary.errorRatePct > 0 ? 'text-fail' : ''}">${run.summary.errorRatePct.toFixed(2)}% ${effectiveBaselines.length === 1 ? fmtDeltaPill(run.summary.errorRatePct, primaryBaseline?.summary.errorRatePct, true) : ''}</div>
+          ${effectiveBaselines.length > 1 ? fmtMultiKpiDeltas(run.summary.errorRatePct, (b) => b.summary.errorRatePct, true) : ''}
           <div class="kpi-sub">Failed Requests: ${run.summary.failedRequests.toLocaleString()}</div>
         </div>
       </div>
@@ -980,8 +1098,8 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
                 <th class="num" onclick="sortTable('txTable', 4, true)">P95</th>
                 <th class="num" onclick="sortTable('txTable', 5, true)">P99</th>
                 <th class="num" onclick="sortTable('txTable', 6, true)">SLA</th>
-                <th class="num">vs Base P95</th>
-                <th class="num" onclick="sortTable('txTable', 8, true)">Err %</th>
+                ${txBaseHeadersHtml}
+                <th class="num" onclick="sortTable('txTable', ${7 + Math.max(1, effectiveBaselines.length)}, true)">Err %</th>
                 <th class="num">Status</th>
               </tr>
             </thead>
@@ -1001,10 +1119,10 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
               <tr>
                 <th>Scenario</th><th class="num">Samples</th><th class="num">TPS</th>
                 <th class="num">Avg</th><th class="num">P90</th><th class="num">P95</th>
-                <th class="num">vs Base P95</th><th class="num">Err %</th><th class="num">RT SLA</th>
+                ${txBaseHeadersHtml}<th class="num">Err %</th><th class="num">RT SLA</th>
               </tr>
             </thead>
-            <tbody>${scenRowsHtml || '<tr><td colspan="9" class="muted" style="text-align:center;padding:18px;">No scenarios recorded.</td></tr>'}</tbody>
+            <tbody>${scenRowsHtml || `<tr><td colspan="${8 + Math.max(1, effectiveBaselines.length)}" class="muted" style="text-align:center;padding:18px;">No scenarios recorded.</td></tr>`}</tbody>
           </table>
         </div>
       </div>
@@ -1013,18 +1131,48 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
     <!-- COMPARE / APP HEALTH -->
     <section id="tab-compare" class="tab-panel">
       ${
-        baselineRun
+        effectiveBaselines.length > 0
           ? `
       <div class="card">
-        <div class="card-head"><span class="card-title">Current vs Baseline Scorecard</span></div>
+        <div class="card-head">
+          <span class="card-title">Executive Comparison Scorecard (${effectiveBaselines.length} ${effectiveBaselines.length === 1 ? 'Baseline' : 'Baselines'})</span>
+          <span class="card-sub">Current: ${esc(shortCode(run))} vs ${esc(effectiveBaselines.map((b) => shortCode(b)).join(', '))}</span>
+        </div>
         <div style="overflow-x:auto;">
           <table>
-            <thead><tr><th>Metric</th><th class="num">Baseline</th><th class="num">Current</th><th class="num">Delta</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th class="num">Current (${esc(shortCode(run))})</th>
+                ${effectiveBaselines
+                  .map((b, idx) => {
+                    const dot = `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${baseColors[idx % baseColors.length]};margin-right:4px;"></span>`;
+                    return `<th class="num">${dot}Base ${esc(shortCode(b))} (Δ)</th>`;
+                  })
+                  .join('')}
+              </tr>
+            </thead>
             <tbody>
-              <tr><td>Peak Virtual Users</td><td class="num">${baselineRun.summary.peakVUs}</td><td class="num"><strong>${run.summary.peakVUs}</strong></td><td class="num">${fmtDeltaPill(run.summary.peakVUs, baselineRun.summary.peakVUs, false)}</td></tr>
-              <tr><td>Avg Throughput (req/s)</td><td class="num">${baselineRun.summary.avgThroughputRps.toFixed(2)}</td><td class="num"><strong>${run.summary.avgThroughputRps.toFixed(2)}</strong></td><td class="num">${fmtDeltaPill(run.summary.avgThroughputRps, baselineRun.summary.avgThroughputRps, false)}</td></tr>
-              <tr><td>P95 Response Time (ms)</td><td class="num">${baselineRun.summary.p95ResponseTimeMs}</td><td class="num"><strong>${run.summary.p95ResponseTimeMs}</strong></td><td class="num">${fmtDeltaPill(run.summary.p95ResponseTimeMs, baselineRun.summary.p95ResponseTimeMs, true)}</td></tr>
-              <tr><td>Error Rate (%)</td><td class="num">${baselineRun.summary.errorRatePct.toFixed(2)}%</td><td class="num"><strong>${run.summary.errorRatePct.toFixed(2)}%</strong></td><td class="num">${fmtDeltaPill(run.summary.errorRatePct, baselineRun.summary.errorRatePct, true)}</td></tr>
+              <tr>
+                <td>Peak Virtual Users</td>
+                <td class="num"><strong>${run.summary.peakVUs.toLocaleString()}</strong></td>
+                ${effectiveBaselines.map((b) => `<td class="num"><span class="muted">${b.summary.peakVUs.toLocaleString()}</span> ${fmtDeltaPill(run.summary.peakVUs, b.summary.peakVUs, false)}</td>`).join('')}
+              </tr>
+              <tr>
+                <td>Avg Throughput (req/s)</td>
+                <td class="num"><strong>${run.summary.avgThroughputRps.toFixed(2)}</strong></td>
+                ${effectiveBaselines.map((b) => `<td class="num"><span class="muted">${b.summary.avgThroughputRps.toFixed(2)}</span> ${fmtDeltaPill(run.summary.avgThroughputRps, b.summary.avgThroughputRps, false)}</td>`).join('')}
+              </tr>
+              <tr>
+                <td>P95 Response Time (ms)</td>
+                <td class="num"><strong>${run.summary.p95ResponseTimeMs.toLocaleString()}</strong></td>
+                ${effectiveBaselines.map((b) => `<td class="num"><span class="muted">${b.summary.p95ResponseTimeMs.toLocaleString()}</span> ${fmtDeltaPill(run.summary.p95ResponseTimeMs, b.summary.p95ResponseTimeMs, true)}</td>`).join('')}
+              </tr>
+              <tr>
+                <td>Error Rate (%)</td>
+                <td class="num"><strong>${run.summary.errorRatePct.toFixed(2)}%</strong></td>
+                ${effectiveBaselines.map((b) => `<td class="num"><span class="muted">${b.summary.errorRatePct.toFixed(2)}%</span> ${fmtDeltaPill(run.summary.errorRatePct, b.summary.errorRatePct, true)}</td>`).join('')}
+              </tr>
             </tbody>
           </table>
         </div>
@@ -1048,6 +1196,48 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
           </table>
         </div>
       </div>
+      ${
+        effectiveBaselines.length > 0 && compareScenRowsHtml
+          ? `
+      <div class="card">
+        <div class="card-head"><span class="card-title">Scenario P95 Comparison</span></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Scenario</th>
+                <th class="num">Current P95</th>
+                ${txBaseHeadersHtml}
+                <th class="num">Err %</th>
+              </tr>
+            </thead>
+            <tbody>${compareScenRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`
+          : ''
+      }
+      ${
+        effectiveBaselines.length > 0 && compareTxRowsHtml
+          ? `
+      <div class="card">
+        <div class="card-head"><span class="card-title">Transaction P95 Comparison</span><span class="card-sub">${sortedEps.length} transactions</span></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Transaction / Scenario</th>
+                <th class="num">Current P95</th>
+                ${txBaseHeadersHtml}
+                <th class="num">Err %</th>
+              </tr>
+            </thead>
+            <tbody>${compareTxRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`
+          : ''
+      }
     </section>
 
     ${
@@ -1099,7 +1289,10 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       </div>
       <div class="card">
         <div class="toolbar">
-          <span class="card-title">Detailed Error &amp; URL Drilldown</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="card-title">Detailed Error &amp; URL Drilldown</span>
+            <span class="pill pill-cyan">Sub-sampler level · Unfiltered by global include/exclude</span>
+          </div>
           <input type="search" id="errSearch" class="input" placeholder="Filter by endpoint, code, URL, or message..." oninput="filterErrTable()" />
         </div>
         <div style="overflow-x:auto;">
@@ -1230,12 +1423,64 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
 </html>`;
 }
 
-export function exportStaticHtmlReport(opts: StaticHtmlExportOptions): string {
-  const html = generateStaticHtmlString(opts);
+export async function exportStaticHtmlReport(opts: StaticHtmlExportOptions): Promise<string> {
   const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 13);
   const cleanId = (id: string) => id.replace(/^vault-[a-z]+-/i, '').replace(/[^a-z0-9_-]+/gi, '_');
-  const basePart = opts.baselineRun ? `${cleanId(opts.baselineRun.id)}_vs_` : '';
+  const bases = opts.baselineRuns && opts.baselineRuns.length > 0 ? opts.baselineRuns : opts.baselineRun ? [opts.baselineRun] : [];
+  const basePart =
+    bases.length > 1
+      ? `${bases.map((b) => cleanId(b.id)).join('_')}_vs_`
+      : bases.length === 1
+      ? `${cleanId(bases[0].id)}_vs_`
+      : '';
   const filename = `Perf-Delta_Report_${basePart}${cleanId(opts.run.id)}_${ts}.html`;
+
+  let html: string | null = null;
+
+  // Prefer the embedded single-file React template (`/offline-template.html`) for 100%
+  // pixel-identical UI, Recharts hover tooltips, Transactions Bar Chart, Trends & Errors parity.
+  try {
+    const res = await fetch('/offline-template.html', { cache: 'no-cache' });
+    if (res.ok) {
+      const template = await res.text();
+      if (template.includes(OFFLINE_DATA_PLACEHOLDER)) {
+        const embeddedRuns =
+          opts.allRuns && opts.allRuns.length > 0
+            ? opts.allRuns
+            : [opts.run, ...bases];
+        const payload: OfflineReportPayload = {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          theme: opts.theme,
+          selectedRunId: opts.selectedRunId || opts.run.id,
+          baselineRunIds: opts.baselineRunIds || bases.map((b) => b.id),
+          runs: embeddedRuns,
+          scopedTimeSeries: opts.scopedTimeSeries ?? null,
+          scopedBaseTimeSeriesMap: opts.scopedBaseTimeSeriesMap ?? {},
+          scope: opts.scope || {
+            appFilter: EMPTY_MULTI_FILTER,
+            scenarioFilter: EMPTY_MULTI_FILTER,
+            endpointFilter: EMPTY_MULTI_FILTER,
+          },
+          aiSummary:
+            opts.scopeKey && opts.aiSummary
+              ? { scopeKey: opts.scopeKey, payload: opts.aiSummary }
+              : null,
+        };
+        const safeJson = JSON.stringify(payload).replace(/<\//g, '<\\/');
+        const safeTitle = esc(`Perf-Delta Report — ${opts.run.name}`);
+        html = template
+          .replace('__PERF_DELTA_OFFLINE_TITLE__', () => safeTitle)
+          .replace(OFFLINE_DATA_PLACEHOLDER, () => safeJson);
+      }
+    }
+  } catch {
+    // Fall back to lightweight standalone HTML generator if template isn't available
+  }
+
+  if (!html) {
+    html = generateStaticHtmlString(opts);
+  }
 
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);

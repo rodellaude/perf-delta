@@ -1177,11 +1177,42 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
+const RUNS_CACHE = { key: '', payload: null };
+
+function statKey(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return 'missing';
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return 'err';
+  }
+}
+
+function computeRunsCacheKey() {
+  const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
+  const { dbPath } = loadConfig();
+  const cfg = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
+  const slaPath = resolveSlaPath(cfg);
+  return `${dbPath}|${statKey(dbPath)}|${statKey(cfgPath)}|${statKey(slaPath)}`;
+}
+
+function invalidateRunsCache() {
+  RUNS_CACHE.key = '';
+  RUNS_CACHE.payload = null;
+}
+
 app.get('/api/runs', async (_req, res) => {
   try {
+    const cacheKey = computeRunsCacheKey();
+    if (RUNS_CACHE.payload && RUNS_CACHE.key === cacheKey) {
+      return res.json({ ...RUNS_CACHE.payload, cached: true });
+    }
     const livePayload = await fetchRunsFromDuckDB();
     if (livePayload) {
-      return res.json(livePayload);
+      RUNS_CACHE.key = cacheKey;
+      RUNS_CACHE.payload = livePayload;
+      return res.json({ ...livePayload, cached: false });
     }
     return res.json(loadFallbackJson());
   } catch (err) {
@@ -1344,6 +1375,7 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
         labelFilterParam,
         replaceExisting,
       });
+      invalidateRunsCache();
       console.log(
         `[dashboard-api] Admin '${req.adminUser}' registered run #${result.runId} (${result.totalSamples} samples in ${result.elapsedMs}ms${replaceExisting ? ', replaced' : ''})`
       );
@@ -1413,6 +1445,7 @@ app.delete('/api/runs/:runId', requireAdmin, async (req, res) => {
       tablesCleared.push('ai_summaries');
     }
     await conn.run('CHECKPOINT;');
+    invalidateRunsCache();
     console.log(`[dashboard-api] Admin '${req.adminUser}' deleted run '${rawRunId}' from ${tablesCleared.join(', ')}`);
     return res.json({ ok: true, deletedRunId: rawRunId, tablesCleared });
   } catch (err) {
@@ -2182,6 +2215,7 @@ function buildSettingsPayload() {
 
 app.get('/api/settings', requireAdmin, (_req, res) => {
   try {
+    invalidateRunsCache();
     return res.json({ ok: true, settings: buildSettingsPayload() });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to read settings.' });
@@ -2332,6 +2366,7 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       }
     }
 
+    invalidateRunsCache();
     return res.json({ ok: true, settings: buildSettingsPayload() });
   } catch (err) {
     console.error('[dashboard-api] Save settings failed:', err.message);
