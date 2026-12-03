@@ -1,28 +1,26 @@
 /**
  * Single-Row Top Navigation Bar (`dashboard-ui/src/components/TopNavBar.tsx`)
  *
- * Houses Current Run & Baseline Run selectors, time-window switcher (`15m | 1h | Full`),
- * simulated Live toggle, Dark/Light theme switcher, 1-click Read-Only `Share` link,
- * pure-TS `HTML` report export, `JSON` export, and Grafana-style `Login` / `Admin Logout`.
+ * Houses Current Run & Baseline Run selectors, Dark/Light theme switcher,
+ * 1-click Read-Only `Share` link, pure-TS `HTML` report export, `JSON` export,
+ * and Grafana-style `Login` / `Admin Logout`.
  */
 import React, { useState } from 'react';
 import {
   Activity,
   Check,
   ChevronDown,
-  Clock,
   Database,
   Download,
   FileCode2,
   LogIn,
   LogOut,
   Moon,
-  Radio,
   Share2,
   ShieldCheck,
   Sun,
 } from 'lucide-react';
-import { PerformanceTestRun, TimeRangeOption } from '../types/performance';
+import { PerformanceTestRun } from '../types/performance';
 
 interface TopNavBarProps {
   runs: PerformanceTestRun[];
@@ -30,10 +28,6 @@ interface TopNavBarProps {
   onSelectRun: (runId: string) => void;
   baselineRunId: string;
   onSelectBaselineRun: (runId: string) => void;
-  timeRange: TimeRangeOption;
-  onTimeRangeChange: (range: TimeRangeOption) => void;
-  isLive: boolean;
-  onToggleLive: () => void;
   onShareLink: () => Promise<boolean> | boolean;
   onExportHtml: () => void;
   onExportReport: () => void;
@@ -46,22 +40,12 @@ interface TopNavBarProps {
   onLogout: () => void;
 }
 
-const TIME_RANGES: { value: TimeRangeOption; label: string }[] = [
-  { value: '15m', label: '15m' },
-  { value: '1h', label: '1h' },
-  { value: 'full', label: 'Full' },
-];
-
 export const TopNavBar: React.FC<TopNavBarProps> = ({
   runs,
   selectedRun,
   onSelectRun,
   baselineRunId,
   onSelectBaselineRun,
-  timeRange,
-  onTimeRangeChange,
-  isLive,
-  onToggleLive,
   onShareLink,
   onExportHtml,
   onExportReport,
@@ -106,8 +90,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
               onChange={(e) => onSelectRun(e.target.value)}
               className="w-[185px] xl:w-[225px] appearance-none truncate rounded border border-[#1F2937] bg-[#111827] py-1 pl-2.5 pr-7 text-[11px] font-medium text-[#F9FAFB] hover:border-[#374151] focus:border-[#06B6D4] focus:outline-none cursor-pointer transition-colors"
             >
-              {vaultCount > 0 && (
-                <optgroup label={`DuckDB Vault Runs (${vaultCount})`}>
+              {vaultCount > 0 ? (
+                <optgroup label={`Registered Runs (${vaultCount})`}>
                   {runs
                     .filter((r) => r.source === 'duckdb-vault')
                     .map((r) => (
@@ -116,16 +100,17 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
                       </option>
                     ))}
                 </optgroup>
+              ) : (
+                <optgroup label="Built-in Sample Scenarios (Empty Vault Fallback)">
+                  {runs
+                    .filter((r) => r.source === 'mock')
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                </optgroup>
               )}
-              <optgroup label="Simulated Telemetry Scenarios">
-                {runs
-                  .filter((r) => r.source === 'mock')
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-              </optgroup>
             </select>
             <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#9CA3AF]" />
           </div>
@@ -140,8 +125,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
               title="Select a baseline run to compare Current vs Baseline"
             >
               <option value="">vs Baseline: None</option>
-              {vaultCount > 0 && (
-                <optgroup label={`DuckDB Vault Runs (${vaultCount})`}>
+              {vaultCount > 0 ? (
+                <optgroup label={`Registered Runs (${vaultCount})`}>
                   {runs
                     .filter((r) => r.source === 'duckdb-vault' && r.id !== selectedRun.id)
                     .map((r) => (
@@ -150,16 +135,17 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
                       </option>
                     ))}
                 </optgroup>
+              ) : (
+                <optgroup label="Built-in Sample Scenarios (Empty Vault Fallback)">
+                  {runs
+                    .filter((r) => r.source === 'mock' && r.id !== selectedRun.id)
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        vs {r.name}
+                      </option>
+                    ))}
+                </optgroup>
               )}
-              <optgroup label="Simulated Telemetry Scenarios">
-                {runs
-                  .filter((r) => r.source === 'mock' && r.id !== selectedRun.id)
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      vs {r.name}
-                    </option>
-                  ))}
-              </optgroup>
             </select>
             <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#9CA3AF]" />
           </div>
@@ -179,55 +165,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
           </span>
         </div>
 
-        {/* Right: Single-Row Controls (Time Range + Auto-Refresh + Theme + PDF + JSON) */}
+        {/* Right: Single-Row Controls (Theme + Share + HTML + JSON + Admin Login) */}
         <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
-          {/* Time Range Segmented Control */}
-          <div className="inline-flex items-center rounded border border-[#1F2937] bg-[#111827] p-0.5 shrink-0">
-            <Clock className="ml-1.5 mr-1 h-3 w-3 text-[#9CA3AF]" />
-            {TIME_RANGES.map((opt) => {
-              const active = timeRange === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => onTimeRangeChange(opt.value)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? 'bg-[#1F2937] text-[#F9FAFB]'
-                      : 'text-[#9CA3AF] hover:text-[#F9FAFB]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Live Auto-Refresh Toggle */}
-          <button
-            type="button"
-            onClick={onToggleLive}
-            className={`no-print inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-              isLive
-                ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#10B981]'
-                : 'border-[#1F2937] bg-[#111827] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
-            }`}
-            title="Toggle simulated live telemetry stream (2s interval)"
-          >
-            <span className="relative flex h-1.5 w-1.5">
-              {isLive && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#10B981] opacity-75" />
-              )}
-              <span
-                className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
-                  isLive ? 'bg-[#10B981]' : 'bg-[#6B7280]'
-                }`}
-              />
-            </span>
-            <Radio className="h-3 w-3" />
-            <span>{isLive ? 'Live' : 'Auto'}</span>
-          </button>
-
           {/* Light / Dark Theme Toggle */}
           <button
             type="button"

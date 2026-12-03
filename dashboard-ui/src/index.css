@@ -56,28 +56,40 @@ html[data-theme="light"] body {
 }
 
 html[data-theme="light"] .bg-\[\#0B0F19\],
+html[data-theme="light"] .bg-\[\#0B0F19\]\/60,
+html[data-theme="light"] .bg-\[\#0B0F19\]\/70,
+html[data-theme="light"] .bg-\[\#0B0F19\]\/80,
+html[data-theme="light"] .bg-\[\#0B0F19\]\/90,
 html[data-theme="light"] .bg-\[\#0B0F19\]\/95 {
   background-color: #F8FAFC !important;
 }
 
 html[data-theme="light"] .bg-\[\#111827\],
+html[data-theme="light"] .bg-\[\#111827\]\/60,
 html[data-theme="light"] .bg-\[\#111827\]\/70,
-html[data-theme="light"] .bg-\[\#111827\]\/80 {
+html[data-theme="light"] .bg-\[\#111827\]\/80,
+html[data-theme="light"] .bg-\[\#111827\]\/90,
+html[data-theme="light"] .bg-\[\#111827\]\/95 {
   background-color: #FFFFFF !important;
 }
 
 html[data-theme="light"] .bg-\[\#1F2937\],
-html[data-theme="light"] .hover\:bg-\[\#1F2937\]\/40:hover {
+html[data-theme="light"] .hover\:bg-\[\#1F2937\]:hover,
+html[data-theme="light"] .hover\:bg-\[\#1F2937\]\/40:hover,
+html[data-theme="light"] .hover\:bg-\[\#1F2937\]\/60:hover {
   background-color: #F1F5F9 !important;
 }
 
 html[data-theme="light"] .border-\[\#1F2937\],
+html[data-theme="light"] .border-\[\#1F2937\]\/80,
 html[data-theme="light"] .border-\[\#374151\],
-html[data-theme="light"] .divide-\[\#1F2937\] > :not([hidden]) ~ :not([hidden]) {
+html[data-theme="light"] .divide-\[\#1F2937\] > :not([hidden]) ~ :not([hidden]),
+html[data-theme="light"] .divide-\[\#1F2937\]\/70 > :not([hidden]) ~ :not([hidden]) {
   border-color: #E2E8F0 !important;
 }
 
-html[data-theme="light"] .text-\[\#F9FAFB\] {
+html[data-theme="light"] .text-\[\#F9FAFB\],
+html[data-theme="light"] .hover\:text-\[\#F9FAFB\]:hover {
   color: #0F172A !important;
 }
 
@@ -94,7 +106,20 @@ html[data-theme="light"] .text-\[\#22D3EE\] {
 }
 
 html[data-theme="light"] .text-\[\#A5B4FC\] {
-  color: #4F46E5 !important;
+  color: #4338CA !important;
+}
+
+html[data-theme="light"] .text-\[\#34D399\] {
+  color: #059669 !important;
+}
+
+html[data-theme="light"] .text-\[\#FBBF24\],
+html[data-theme="light"] .text-\[\#FCD34D\] {
+  color: #D97706 !important;
+}
+
+html[data-theme="light"] .text-\[\#FCA5A5\] {
+  color: #DC2626 !important;
 }
 
 html[data-theme="light"] select option,

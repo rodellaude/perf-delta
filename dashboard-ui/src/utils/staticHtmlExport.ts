@@ -782,23 +782,84 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
               flush();
               return out.join('');
             })()}
-            <div style="margin-top:12px;">
-              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
-                <strong>Apdex Distribution</strong>
-                <span>Satisfied ${summary.apdex.satisfiedPct}% · Tolerating ${summary.apdex.toleratingPct}% · Frustrated ${summary.apdex.frustratedPct}%</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div class="next-box">
+              <div class="card-title">Next Steps</div>
+              <ul>
+                ${displayNextSteps.map((s) => `<li>${renderBoldHtml(s)}</li>`).join('')}
+              </ul>
+            </div>
+            <div class="next-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span class="card-title">Run Highlights &amp; SLA Snapshot</span>
+                <span class="mono-sm muted">${breachCount} ${breachCount === 1 ? 'breach' : 'breaches'}</span>
+              </div>
+              ${(() => {
+                const worst = summary.slowestEndpoint;
+                const worstBase = worst ? baseEpMap.get(worst.name) : undefined;
+                const worstDelta =
+                  worst && worstBase && worstBase > 0
+                    ? ((worst.p95 - worstBase) / worstBase) * 100
+                    : null;
+                let topReg: { name: string; p95: number; pct: number } | null = null;
+                let topImp: { name: string; p95: number; pct: number } | null = null;
+                if (baselineRun) {
+                  for (const ep of run.endpoints) {
+                    if (ep.samples < 15 && ep.p95 < 500) continue;
+                    const bp =
+                      baseEpMap.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
+                      baseEpMap.get(ep.endpoint);
+                    if (!bp || bp <= 0) continue;
+                    const pct = ((ep.p95 - bp) / bp) * 100;
+                    if (pct >= 5 && (!topReg || pct > topReg.pct)) topReg = { name: ep.endpoint, p95: ep.p95, pct };
+                    if (pct <= -5 && (!topImp || pct < topImp.pct)) topImp = { name: ep.endpoint, p95: ep.p95, pct };
+                  }
+                }
+                const worstRow = worst
+                  ? `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;font-size:11.5px;">
+                      <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                        <div style="font-size:10px;text-transform:uppercase;color:var(--muted);">Slowest Outlier</div>
+                        <strong class="mono-sm">${esc(worst.name)}</strong>
+                      </div>
+                      <div style="text-align:right;white-space:nowrap;" class="mono-sm">
+                        <strong style="color:#F59E0B;">${Math.round(worst.p95).toLocaleString()} ms</strong>
+                        <div style="font-size:10px;color:var(--muted);">vs ${worst.sla.toLocaleString()} ms${worstDelta !== null ? ` (${worstDelta > 0 ? '+' : ''}${worstDelta.toFixed(1)}%)` : ''}</div>
+                      </div>
+                    </div>`
+                  : '';
+                const moversRow =
+                  baselineRun && (topReg || topImp)
+                    ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;font-size:11px;">
+                        <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;min-width:0;">
+                          <div style="font-size:9.5px;text-transform:uppercase;color:var(--muted);">Top Regression</div>
+                          ${topReg ? `<div class="mono-sm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(topReg.name)}</div><strong class="mono-sm text-fail">${Math.round(topReg.p95).toLocaleString()} ms (+${topReg.pct.toFixed(1)}%)</strong>` : '<span style="color:#10B981;">None ≥ +5%</span>'}
+                        </div>
+                        <div style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;min-width:0;">
+                          <div style="font-size:9.5px;text-transform:uppercase;color:var(--muted);">Top Improvement</div>
+                          ${topImp ? `<div class="mono-sm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(topImp.name)}</div><strong class="mono-sm" style="color:#10B981;">${Math.round(topImp.p95).toLocaleString()} ms (${topImp.pct.toFixed(1)}%)</strong>` : '<span class="muted">None ≤ -5%</span>'}
+                        </div>
+                      </div>`
+                    : '';
+                return `${worstRow}${moversRow}<div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);"><span>RT SLA: <strong>${rtEnabled ? `${(run.sla.rtMetric || 'p95').toUpperCase()} ≤ ${run.sla.p95Ms.toLocaleString()} ms` : 'Informational'}</strong></span><span>Error SLA: <strong>${errEnabled ? `≤ ${run.sla.errorRatePct}%` : 'Disabled'}</strong></span></div>`;
+              })()}
+            </div>
+            <div class="next-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;">
+                <span class="card-title">Apdex User Experience</span>
+                <strong class="mono-sm">${summary.apdex.score.toFixed(2)} (${esc(summary.apdex.rating)})</strong>
               </div>
               <div class="apdex-bar">
                 <div style="width:${summary.apdex.satisfiedPct}%;background:#10B981;"></div>
                 <div style="width:${summary.apdex.toleratingPct}%;background:#F59E0B;"></div>
                 <div style="width:${summary.apdex.frustratedPct}%;background:#EF4444;"></div>
               </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:6px;font-size:10.5px;" class="mono-sm">
+                <div><strong style="color:#10B981;">Satisfied ${summary.apdex.satisfiedPct}%</strong><div class="muted">${summary.apdex.satisfied.toLocaleString()} reqs</div></div>
+                <div style="text-align:center;"><strong style="color:#F59E0B;">Tolerating ${summary.apdex.toleratingPct}%</strong><div class="muted">${summary.apdex.tolerating.toLocaleString()} reqs</div></div>
+                <div style="text-align:right;"><strong style="color:#EF4444;">Frustrated ${summary.apdex.frustratedPct}%</strong><div class="muted">${summary.apdex.frustrated.toLocaleString()} reqs</div></div>
+              </div>
             </div>
-          </div>
-          <div class="next-box">
-            <div class="card-title">Next Steps</div>
-            <ul>
-              ${displayNextSteps.map((s) => `<li>${renderBoldHtml(s)}</li>`).join('')}
-            </ul>
           </div>
         </div>
       </div>

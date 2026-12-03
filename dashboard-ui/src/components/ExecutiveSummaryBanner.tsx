@@ -8,14 +8,18 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Gauge,
   Info,
   Loader2,
   RefreshCw,
   Sparkles,
+  TrendingDown,
+  TrendingUp,
   Wand2,
   XCircle,
 } from 'lucide-react';
@@ -379,6 +383,44 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
   const displayParagraphs = activeAi ? activeAi.paragraphs : summary.paragraphs;
   const displayNextSteps = activeAi ? activeAi.nextSteps : summary.nextSteps;
 
+  // Compact Run Highlights & SLA Snapshot for the balanced right column
+  const rtMetricLabel = (run.sla.rtMetric || 'p95').toUpperCase();
+  const rtSlaEnabled = run.sla.rtEnabled !== false;
+  const errSlaEnabled = run.sla.errorEnabled !== false;
+  const snapshotBaseEpMap = new Map<string, number>();
+  if (baselineRun?.endpoints) {
+    for (const bep of baselineRun.endpoints) {
+      snapshotBaseEpMap.set(`${bep.appName || ''}|${bep.scenario || ''}|${bep.endpoint}`, bep.p95);
+      if (!snapshotBaseEpMap.has(bep.endpoint)) snapshotBaseEpMap.set(bep.endpoint, bep.p95);
+    }
+  }
+  const slowestBaseP95 = summary.slowestEndpoint
+    ? snapshotBaseEpMap.get(summary.slowestEndpoint.name)
+    : undefined;
+  const slowestDeltaPct =
+    summary.slowestEndpoint && slowestBaseP95 && slowestBaseP95 > 0
+      ? ((summary.slowestEndpoint.p95 - slowestBaseP95) / slowestBaseP95) * 100
+      : null;
+
+  let topRegression: { name: string; p95: number; pct: number } | null = null;
+  let topImprovement: { name: string; p95: number; pct: number } | null = null;
+  if (baselineRun) {
+    for (const ep of run.endpoints) {
+      if (ep.samples < 15 && ep.p95 < 500) continue;
+      const baseP95 =
+        snapshotBaseEpMap.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
+        snapshotBaseEpMap.get(ep.endpoint);
+      if (!baseP95 || baseP95 <= 0) continue;
+      const pct = ((ep.p95 - baseP95) / baseP95) * 100;
+      if (pct >= 5 && (!topRegression || pct > topRegression.pct)) {
+        topRegression = { name: ep.endpoint, p95: ep.p95, pct };
+      }
+      if (pct <= -5 && (!topImprovement || pct < topImprovement.pct)) {
+        topImprovement = { name: ep.endpoint, p95: ep.p95, pct };
+      }
+    }
+  }
+
   return (
     <section
       className={`rounded-lg border bg-[#111827] transition-colors ${
@@ -575,25 +617,173 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
               flushBullets('bl-end');
               return blocks;
             })()}
+          </div>
 
-            {/* Apdex Experience Bar */}
-            <div className="pt-1">
-              <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#9CA3AF]">
-                <span className="font-semibold uppercase tracking-wider">
-                  Apdex User Experience Distribution
+          {/* Right Column: Balanced Stack (Next Steps + Run Highlights & SLA Snapshot + Apdex) */}
+          <div className="flex flex-col gap-3 lg:col-span-5">
+            {/* Card 1: Next Steps */}
+            <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/70 p-3">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                <ClipboardList className="h-3.5 w-3.5 text-[#06B6D4]" />
+                Next Steps
+              </div>
+              <ul className="space-y-1.5 pl-4 text-xs leading-snug text-[#D1D5DB] list-disc">
+                {displayNextSteps.map((step, i) => (
+                  <li key={i}>{renderBoldText(step)}</li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Card 2: Run Highlights & SLA Snapshot */}
+            <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/70 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                  <Activity className="h-3.5 w-3.5 text-[#06B6D4]" />
+                  Run Highlights &amp; SLA Snapshot
                 </span>
-                <div className="flex items-center gap-3 metric-num">
-                  <span className="text-[#10B981]">
-                    Satisfied {summary.apdex.satisfiedPct}%
+                <span className="metric-num text-[10px] text-[#9CA3AF]">
+                  {summary.breachedEndpointsCount}{' '}
+                  {summary.breachedEndpointsCount === 1 ? 'breach' : 'breaches'}
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-[11px]">
+                {summary.slowestEndpoint && (
+                  <div className="flex items-center justify-between gap-2 rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2.5 py-1.5">
+                    <div className="min-w-0">
+                      <div className="text-[9.5px] uppercase tracking-wider text-[#9CA3AF]">
+                        Slowest Outlier ({rtMetricLabel})
+                      </div>
+                      <div
+                        className="metric-num truncate font-medium text-[#F9FAFB]"
+                        title={summary.slowestEndpoint.name}
+                      >
+                        {summary.slowestEndpoint.name}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right metric-num">
+                      <div className="font-semibold text-[#F59E0B]">
+                        {fmtExecMs(summary.slowestEndpoint.p95)} ms
+                      </div>
+                      <div className="text-[10px] text-[#9CA3AF]">
+                        vs {summary.slowestEndpoint.sla.toLocaleString()} ms
+                        {slowestDeltaPct !== null && (
+                          <span
+                            className={`ml-1 font-semibold ${
+                              slowestDeltaPct <= -5
+                                ? 'text-[#10B981]'
+                                : slowestDeltaPct >= 5
+                                ? 'text-[#EF4444]'
+                                : 'text-[#9CA3AF]'
+                            }`}
+                          >
+                            ({slowestDeltaPct > 0 ? '+' : ''}
+                            {slowestDeltaPct.toFixed(1)}%)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {baselineRun && (topRegression || topImprovement) ? (
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <div className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2.5 py-1.5 min-w-0">
+                      <div className="flex items-center gap-1 text-[9.5px] uppercase tracking-wider text-[#9CA3AF]">
+                        <TrendingUp className="h-3 w-3 text-[#EF4444]" />
+                        Top Regression
+                      </div>
+                      {topRegression ? (
+                        <>
+                          <div
+                            className="metric-num truncate text-[11px] font-medium text-[#F9FAFB]"
+                            title={topRegression.name}
+                          >
+                            {topRegression.name}
+                          </div>
+                          <div className="metric-num text-[10.5px] font-semibold text-[#EF4444]">
+                            {fmtExecMs(topRegression.p95)} ms (+{topRegression.pct.toFixed(1)}%)
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[10.5px] text-[#10B981]">None ≥ +5%</div>
+                      )}
+                    </div>
+                    <div className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2.5 py-1.5 min-w-0">
+                      <div className="flex items-center gap-1 text-[9.5px] uppercase tracking-wider text-[#9CA3AF]">
+                        <TrendingDown className="h-3 w-3 text-[#10B981]" />
+                        Top Improvement
+                      </div>
+                      {topImprovement ? (
+                        <>
+                          <div
+                            className="metric-num truncate text-[11px] font-medium text-[#F9FAFB]"
+                            title={topImprovement.name}
+                          >
+                            {topImprovement.name}
+                          </div>
+                          <div className="metric-num text-[10.5px] font-semibold text-[#10B981]">
+                            {fmtExecMs(topImprovement.p95)} ms ({topImprovement.pct.toFixed(1)}%)
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[10.5px] text-[#9CA3AF]">None ≤ -5%</div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1.5 text-center">
+                    <div className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2 py-1.5">
+                      <div className="text-[9.5px] uppercase text-[#9CA3AF]">Peak VUs</div>
+                      <div className="metric-num font-semibold text-[#F9FAFB]">
+                        {run.summary.peakVUs.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2 py-1.5">
+                      <div className="text-[9.5px] uppercase text-[#9CA3AF]">Requests</div>
+                      <div className="metric-num font-semibold text-[#F9FAFB]">
+                        {run.summary.totalRequests.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2 py-1.5">
+                      <div className="text-[9.5px] uppercase text-[#9CA3AF]">Duration</div>
+                      <div className="metric-num font-semibold text-[#F9FAFB]">
+                        {run.durationMinutes} min
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] text-[#9CA3AF]">
+                  <span>
+                    RT SLA:{' '}
+                    <strong className="metric-num text-[#D1D5DB]">
+                      {rtSlaEnabled ? `${rtMetricLabel} ≤ ${run.sla.p95Ms.toLocaleString()} ms` : 'Informational'}
+                    </strong>
                   </span>
-                  <span className="text-[#F59E0B]">
-                    Tolerating {summary.apdex.toleratingPct}%
-                  </span>
-                  <span className="text-[#EF4444]">
-                    Frustrated {summary.apdex.frustratedPct}%
+                  <span>
+                    Error SLA:{' '}
+                    <strong className="metric-num text-[#D1D5DB]">
+                      {errSlaEnabled ? `≤ ${run.sla.errorRatePct}%` : 'Disabled'}
+                    </strong>
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Card 3: Apdex User Experience Distribution */}
+            <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/70 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                  <Gauge className="h-3.5 w-3.5 text-[#06B6D4]" />
+                  Apdex User Experience
+                </span>
+                <span className="metric-num text-[11px] font-semibold text-[#F9FAFB]">
+                  {summary.apdex.score.toFixed(2)}{' '}
+                  <span className="text-[#9CA3AF] font-normal">({summary.apdex.rating})</span>
+                </span>
+              </div>
+
               <div className="flex h-2 w-full overflow-hidden rounded-full bg-[#1F2937]">
                 {summary.apdex.satisfiedPct > 0 && (
                   <div
@@ -617,20 +807,22 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
                   />
                 )}
               </div>
-            </div>
-          </div>
 
-          {/* Next Steps */}
-          <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/70 p-3 lg:col-span-5">
-            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F9FAFB]">
-              <ClipboardList className="h-3.5 w-3.5 text-[#06B6D4]" />
-              Next Steps
+              <div className="grid grid-cols-3 gap-1.5 text-[10.5px] metric-num">
+                <div>
+                  <div className="text-[#10B981] font-semibold">Satisfied {summary.apdex.satisfiedPct}%</div>
+                  <div className="text-[10px] text-[#9CA3AF]">{summary.apdex.satisfied.toLocaleString()} reqs</div>
+                </div>
+                <div className="text-center">
+                  <div className="text-[#F59E0B] font-semibold">Tolerating {summary.apdex.toleratingPct}%</div>
+                  <div className="text-[10px] text-[#9CA3AF]">{summary.apdex.tolerating.toLocaleString()} reqs</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[#EF4444] font-semibold">Frustrated {summary.apdex.frustratedPct}%</div>
+                  <div className="text-[10px] text-[#9CA3AF]">{summary.apdex.frustrated.toLocaleString()} reqs</div>
+                </div>
+              </div>
             </div>
-            <ul className="space-y-1.5 pl-4 text-xs leading-snug text-[#D1D5DB] list-disc">
-              {displayNextSteps.map((step, i) => (
-                <li key={i}>{renderBoldText(step)}</li>
-              ))}
-            </ul>
           </div>
         </div>
       )}

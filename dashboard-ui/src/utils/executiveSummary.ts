@@ -393,21 +393,21 @@ export function synthesizeExecutiveSummary(
     const topHttp = run.httpErrors[0];
     if (topDetail) {
       nextSteps.push(
-        `Resolve **HTTP ${topDetail.responseCode}** failures on **${topDetail.endpoint}** (**${topDetail.count.toLocaleString()}** occurrences) by checking session/auth handling, upstream gateway health, and database query plans.`
+        `Review application logs, APM traces, and upstream gateway health around the **HTTP ${topDetail.responseCode}** failures on **${topDetail.endpoint}** (**${topDetail.count.toLocaleString()}** ${topDetail.count === 1 ? 'occurrence' : 'occurrences'}) to confirm the root cause.`
       );
     } else if (topHttp) {
       nextSteps.push(
-        `Investigate **${run.summary.failedRequests.toLocaleString()}** failed requests (led by **HTTP ${topHttp.code} — ${topHttp.label}**) and review upstream timeouts, connection pools, and database query plans.`
+        `Review server logs and upstream health metrics for the **${run.summary.failedRequests.toLocaleString()}** failed requests (led by **HTTP ${topHttp.code} — ${topHttp.label}**) to isolate the underlying cause.`
       );
     }
   } else {
     nextSteps.push(
-      `Optimise database query indexing, response caching, and payload size on the slowest transactions while retaining this clean run as a reference baseline.`
+      `Review server/APM telemetry and backend traces for the slowest transactions to confirm whether latency is driven by application processing, downstream calls, or infrastructure saturation.`
     );
   }
 
   nextSteps.push(
-    `Re-run the **${testTitle}** test under the same **${run.summary.peakVUs.toLocaleString()} virtual users** workload for **${run.durationMinutes} minutes** after applying fixes to confirm latency and error stability.`
+    `Re-run the **${testTitle}** test under the same **${run.summary.peakVUs.toLocaleString()} virtual users** workload for **${run.durationMinutes} minutes** after any changes to verify latency and error stability.`
   );
 
   return {

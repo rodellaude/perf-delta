@@ -10,7 +10,7 @@ database_path: Data/Performance_Vault.db
 sla_file_path: SLA/performance-sla.yaml
 evidence_dir: Evidence
 ai_summary_enabled: "false"
-ai_provider: gemini
+ai_provider: amplify
 ai_providers:
   gemini:
     url: https://generativelanguage.googleapis.com/v1beta/models
@@ -18,8 +18,8 @@ ai_providers:
   amplify:
     url: https://amplify.planittesting.com/external/api/completion
     model_id: 19b89d52-23cf-463d-a5bb-c2896a0f8661
-ai_url: https://generativelanguage.googleapis.com/v1beta/models
-ai_model_id: gemini-2.5-flash
+ai_url: https://amplify.planittesting.com/external/api/completion
+ai_model_id: 19b89d52-23cf-463d-a5bb-c2896a0f8661
 timezone:
   source_timezone: UTC
   display_timezone: Pacific/Auckland
@@ -123,12 +123,12 @@ ai_prompt_template: >
   - Start with an imperative verb (e.g. "Investigate..."): Name the highest-priority regressed journey, SLA-breaching
   outlier transaction, and/or failing endpoint to profile first.
 
-  - Start with an imperative verb (e.g. "Optimise..." or "Resolve..."): Suggest concrete engineering checks or tuning
-  tied to the observed bottleneck/HTTP error codes (e.g. query indexing, caching, session/auth or upstream gateway
-  config).
+  - Start with "Review..." or "Check...": Recommend reviewing server/APM telemetry, application logs, or upstream
+  gateway metrics to isolate the root cause of the observed latency shifts or HTTP errors (do NOT guess or assume a
+  specific code/database fix without server-side evidence).
 
-  - Start with an imperative verb (e.g. "Re-run..."): Recommend re-running the **{test_type}** test at **{vu_actual}
-  virtual users** for **{duration_minutes} minutes** after fixes to verify SLA compliance.
+  - Start with "Re-run...": Recommend re-running the **{test_type}** test at **{vu_actual} virtual users** for
+  **{duration_minutes} minutes** after any changes to verify latency and error stability.
 label_inclusions:
   - UJ
 label_exclusions:

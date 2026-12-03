@@ -5,7 +5,7 @@
  *  - Run loading from `/api/runs` (with static `/vault-runs.json` & mock fallback)
  *  - Multi-Select Include/Exclude Global Scope (`applyGlobalScope` recalculates KPIs,
  *    Apdex, tables, and errors in 0ms; fetches filtered DuckDB `/timeseries` on demand)
- *  - Grafana-style URL State Sync (`?run=&base=&tab=&range=&apps=&scenarios=&endpoints=`)
+ *  - Grafana-style URL State Sync (`?run=&base=&tab=&apps=&scenarios=&endpoints=`)
  *    and 1-click Read-Only Share Link generation
  *  - Admin authentication hydration (`/api/auth/status`) and role-gated views
  *  - Pure-TS offline Static HTML report export (`exportStaticHtmlReport`)
@@ -16,7 +16,6 @@ import { MOCK_TEST_RUNS } from './data/mockPerformanceData';
 import {
   PerformanceTestRun,
   TelemetryPoint,
-  TimeRangeOption,
   VaultExportPayload,
 } from './types/performance';
 import { TopNavBar } from './components/TopNavBar';
@@ -224,15 +223,10 @@ function readInitialUrlState() {
   try {
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab') as DashboardTab | null;
-    const rangeParam = params.get('range') as TimeRangeOption | null;
     return {
       run: params.get('run'),
       base: params.get('base'),
       tab: tabParam && SHAREABLE_TABS.includes(tabParam) ? tabParam : ('overview' as DashboardTab),
-      range:
-        rangeParam === '15m' || rangeParam === '1h' || rangeParam === 'full'
-          ? rangeParam
-          : ('full' as TimeRangeOption),
       appFilter: parseFilterParam(params, 'appMode', 'apps'),
       scenarioFilter: parseFilterParam(params, 'scenMode', 'scenarios'),
       endpointFilter: parseFilterParam(params, 'epMode', 'endpoints'),
@@ -242,7 +236,6 @@ function readInitialUrlState() {
       run: null,
       base: null,
       tab: 'overview' as DashboardTab,
-      range: 'full' as TimeRangeOption,
       appFilter: EMPTY_MULTI_FILTER,
       scenarioFilter: EMPTY_MULTI_FILTER,
       endpointFilter: EMPTY_MULTI_FILTER,
@@ -274,9 +267,6 @@ export const App: React.FC = () => {
       return false;
     }
   });
-  const [timeRange, setTimeRange] = useState<TimeRangeOption>(initialUrlRef.current.range);
-  const [isLive, setIsLive] = useState<boolean>(false);
-  const [livePoints, setLivePoints] = useState<TelemetryPoint[]>([]);
   const [apiMode, setApiMode] = useState<'live-duckdb-agg' | 'live-duckdb' | 'cached-json' | 'mock-only'>('mock-only');
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
@@ -311,9 +301,8 @@ export const App: React.FC = () => {
   }, [sidebarCollapsed]);
 
   const applyInitialSelection = useCallback((loadedVaultRuns: PerformanceTestRun[]) => {
-    const allRuns = [...MOCK_TEST_RUNS, ...loadedVaultRuns];
     const urlInit = initialUrlRef.current;
-    const matchedRun = matchRunByParam(allRuns, urlInit.run);
+    const matchedRun = matchRunByParam(loadedVaultRuns, urlInit.run);
     const chosenRun = matchedRun || loadedVaultRuns[0].id;
     skipNextRunResetRef.current = true;
     setSelectedRunId(chosenRun);
@@ -321,7 +310,7 @@ export const App: React.FC = () => {
     if (urlInit.base === 'none') {
       setBaselineRunId('');
     } else {
-      const matchedBase = matchRunByParam(allRuns, urlInit.base);
+      const matchedBase = matchRunByParam(loadedVaultRuns, urlInit.base);
       if (matchedBase && matchedBase !== chosenRun) {
         setBaselineRunId(matchedBase);
       } else if (loadedVaultRuns.length > 1) {
@@ -338,12 +327,11 @@ export const App: React.FC = () => {
       if (apiRes.ok) {
         const payload = (await apiRes.json()) as VaultExportPayload & { mode?: string };
         if (Array.isArray(payload.runs) && payload.runs.length > 0) {
-          const allNext = [...MOCK_TEST_RUNS, ...payload.runs];
-          setRuns(allNext);
+          setRuns(payload.runs);
           if (!preserveSelection) {
             applyInitialSelection(payload.runs);
           } else {
-            const validIds = new Set(allNext.map((r) => r.id));
+            const validIds = new Set(payload.runs.map((r) => r.id));
             setSelectedRunId((cur) => (validIds.has(cur) ? cur : payload.runs[0].id));
             setBaselineRunId((cur) => (cur && validIds.has(cur) ? cur : ''));
           }
@@ -356,9 +344,16 @@ export const App: React.FC = () => {
           );
           return;
         }
+        // Vault is empty — fall back to built-in sample runs
+        setRuns(MOCK_TEST_RUNS);
+        setSelectedRunId(MOCK_TEST_RUNS[0].id);
+        setBaselineRunId('');
+        setApiMode('mock-only');
+        runsLoadedRef.current = true;
+        return;
       }
     } catch {
-      // Live API not running — fall back to static vault-runs.json
+      // API not running — fall back to static vault-runs.json
     }
 
     try {
@@ -366,12 +361,11 @@ export const App: React.FC = () => {
       if (res.ok) {
         const payload = (await res.json()) as VaultExportPayload;
         if (Array.isArray(payload.runs) && payload.runs.length > 0) {
-          const allNext = [...MOCK_TEST_RUNS, ...payload.runs];
-          setRuns(allNext);
+          setRuns(payload.runs);
           if (!preserveSelection) {
             applyInitialSelection(payload.runs);
           } else {
-            const validIds = new Set(allNext.map((r) => r.id));
+            const validIds = new Set(payload.runs.map((r) => r.id));
             setSelectedRunId((cur) => (validIds.has(cur) ? cur : payload.runs[0].id));
             setBaselineRunId((cur) => (cur && validIds.has(cur) ? cur : ''));
           }
@@ -380,7 +374,7 @@ export const App: React.FC = () => {
         }
       }
     } catch {
-      // Silently fall back to built-in mock data
+      // Silently fall back to built-in sample data
     }
     runsLoadedRef.current = true;
   }, [applyInitialSelection]);
@@ -438,7 +432,6 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    setLivePoints([]);
     if (skipNextRunResetRef.current) {
       skipNextRunResetRef.current = false;
       return;
@@ -456,7 +449,6 @@ export const App: React.FC = () => {
     params.set('base', baselineRunId || 'none');
     const safeTab = SHAREABLE_TABS.includes(activeTab) ? activeTab : 'overview';
     if (safeTab !== 'overview') params.set('tab', safeTab);
-    if (timeRange !== 'full') params.set('range', timeRange);
     if (appFilter.values.length > 0) {
       params.set('appMode', appFilter.mode);
       params.set('apps', JSON.stringify(appFilter.values));
@@ -471,7 +463,7 @@ export const App: React.FC = () => {
     }
     const qs = params.toString();
     return `${window.location.origin}${window.location.pathname}${qs ? `?${qs}` : ''}`;
-  }, [selectedRunId, baselineRunId, activeTab, timeRange, appFilter, scenarioFilter, endpointFilter]);
+  }, [selectedRunId, baselineRunId, activeTab, appFilter, scenarioFilter, endpointFilter]);
 
   useEffect(() => {
     if (!runsLoadedRef.current) return;
@@ -610,67 +602,7 @@ export const App: React.FC = () => {
     [runs, appFilter, scenarioFilter, endpointFilter]
   );
 
-  useEffect(() => {
-    if (!isLive) return;
-    const timer = window.setInterval(() => {
-      setLivePoints((prev) => {
-        const baseSeries = prev.length > 0 ? prev : selectedRun.timeSeries;
-        const last = baseSeries[baseSeries.length - 1];
-        if (!last) return prev;
-
-        const nextEpoch = last.epochMs + 15000;
-        const d = new Date(nextEpoch);
-        const hh = String(d.getUTCHours()).padStart(2, '0');
-        const mm = String(d.getUTCMinutes()).padStart(2, '0');
-        const ss = String(d.getUTCSeconds()).padStart(2, '0');
-
-        const delta = (Math.random() - 0.48) * 0.08;
-        const nextVus = Math.max(10, Math.round(last.vus * (1 + delta)));
-        const nextTps = Number(Math.max(1, last.throughput * (1 + delta * 0.9)).toFixed(1));
-        const nextAvg = Math.max(15, Math.round(last.avg * (1 + delta * 1.1)));
-        const nextP90 = Math.max(nextAvg + 10, Math.round(last.p90 * (1 + delta * 1.1)));
-        const nextP95 = Math.max(nextP90 + 10, Math.round(last.p95 * (1 + delta * 1.2)));
-        const nextP99 = Math.max(nextP95 + 20, Math.round(last.p99 * (1 + delta * 1.2)));
-        const nextErr = Number(
-          Math.max(0, last.errorRate + (Math.random() - 0.5) * 0.15).toFixed(2)
-        );
-
-        const nextPoint: TelemetryPoint = {
-          timestamp: `${hh}:${mm}:${ss}`,
-          isoTimestamp: d.toISOString(),
-          epochMs: nextEpoch,
-          vus: nextVus,
-          throughput: nextTps,
-          avg: nextAvg,
-          p90: nextP90,
-          p95: nextP95,
-          p99: nextP99,
-          errorCount: Math.round((nextErr / 100) * nextTps * 15),
-          errorRate: nextErr,
-          phase: last.phase,
-        };
-
-        return [...prev.slice(-29), nextPoint];
-      });
-    }, 2000);
-
-    return () => window.clearInterval(timer);
-  }, [isLive, selectedRun]);
-
-  const combinedSeries = useMemo(
-    () => [...selectedRun.timeSeries, ...livePoints],
-    [selectedRun.timeSeries, livePoints]
-  );
-
-  const visibleSeries = useMemo(() => {
-    if (timeRange === 'full' || combinedSeries.length === 0) {
-      return combinedSeries;
-    }
-    const lastEpoch = combinedSeries[combinedSeries.length - 1].epochMs;
-    const windowMs = timeRange === '15m' ? 15 * 60 * 1000 : 60 * 60 * 1000;
-    const filtered = combinedSeries.filter((p) => p.epochMs >= lastEpoch - windowMs);
-    return filtered.length >= 2 ? filtered : combinedSeries.slice(-12);
-  }, [combinedSeries, timeRange]);
+  const visibleSeries = selectedRun.timeSeries;
 
   const handleExportReport = () => {
     const reportBlob = new Blob(
@@ -678,7 +610,6 @@ export const App: React.FC = () => {
         JSON.stringify(
           {
             exportedAt: new Date().toISOString(),
-            timeRange,
             scope: { appFilter, scenarioFilter, endpointFilter },
             run: {
               ...selectedRun,
@@ -697,7 +628,7 @@ export const App: React.FC = () => {
     const url = URL.createObjectURL(reportBlob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${selectedRun.id}-${timeRange}-report.json`;
+    a.download = `${selectedRun.id}-report.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -756,10 +687,6 @@ export const App: React.FC = () => {
         onSelectRun={setSelectedRunId}
         baselineRunId={baselineRunId}
         onSelectBaselineRun={setBaselineRunId}
-        timeRange={timeRange}
-        onTimeRangeChange={setTimeRange}
-        isLive={isLive}
-        onToggleLive={() => setIsLive((v) => !v)}
         onShareLink={handleShareLink}
         onExportHtml={handleExportStaticHtml}
         onExportReport={handleExportReport}
@@ -821,11 +748,11 @@ export const App: React.FC = () => {
                 <span className="metric-num text-[#06B6D4]">
                   {selectedRun.source === 'duckdb-vault'
                     ? apiMode === 'live-duckdb-agg'
-                      ? 'Live DuckDB API (Pre-Aggregated Vault)'
+                      ? 'DuckDB Vault (Pre-Aggregated)'
                       : apiMode === 'live-duckdb'
-                      ? 'Live DuckDB API (Performance_Vault.db)'
+                      ? 'DuckDB Vault (Performance_Vault.db)'
                       : 'DuckDB Vault Snapshot (JSON)'
-                    : 'Built-in Stress Simulation'}
+                    : 'Built-in Sample Data'}
                 </span>
               </span>
             </div>

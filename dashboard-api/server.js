@@ -461,7 +461,7 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
 
     runs.push({
       id: `vault-jmeter-${rid}`,
-      name: `[Vault] ${r.project_name} - ${r.test_name} #${rid}`,
+      name: `${r.project_name} - ${r.test_name} #${rid}`,
       source: 'duckdb-vault',
       tool: 'JMETER',
       environment: 'VAULT · AGG',
@@ -893,7 +893,7 @@ async function fetchRunsFromDuckDB() {
 
         runs.push({
           id: `vault-${toolLabel.toLowerCase()}-${rid}`,
-          name: `[Vault] ${r.project_name} - ${r.test_name} #${rid}`,
+          name: `${r.project_name} - ${r.test_name} #${rid}`,
           source: 'duckdb-vault',
           tool: toolLabel,
           environment: `VAULT · ${toolLabel}`,
@@ -1801,21 +1801,34 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
       return res.json({ ok: false, reason: 'AI provider returned an empty response.' });
     }
 
-    // Strip reasoning/thinking blocks emitted by Amplify reasoning models (may emit multiple sections separated by "---")
+    // Strip reasoning/thinking blocks emitted by Amplify reasoning models (both "---"-separated
+    // sections and plain blank-line-separated chain-of-thought blocks with no "---" dividers).
     rawText = rawText
       .replace(/<(?:think|thinking|reasoning)>[\s\S]*?<\/(?:think|thinking|reasoning)>/gi, '')
       .trim();
+    const reasoningRe =
+      /\b(I'm|I’m|I will|I'll|I’ll|I've|I’ve|I need to|I should|I see that|I can|I'd|I’d|Let me|Now,\s*let's|Now,\s*let’s|let's get that final|let’s get that final|Planning for|Drafting|Deciding on|Formatting|Creating a|Thinking)\b/i;
     const hrSections = rawText.split(/\r?\n\s*---+\s*\r?\n/);
     if (hrSections.length > 1) {
-      const reasoningRe =
-        /\b(I'm|I’m|I will|I'll|I’ll|I need to|I can|I'd|I’d|Let me|Planning for|Drafting|Deciding on|Formatting|Creating a|Thinking)\b/i;
       while (hrSections.length > 1 && reasoningRe.test(hrSections[0])) {
         hrSections.shift();
       }
       rawText = hrSections.join('\n\n').trim();
     }
+    const paraBlocks = rawText.split(/\r?\n\s*\r?\n/);
+    if (paraBlocks.length > 1) {
+      let lastReasoningIdx = -1;
+      for (let i = 0; i < paraBlocks.length - 1; i++) {
+        if (reasoningRe.test(paraBlocks[i])) {
+          lastReasoningIdx = i;
+        }
+      }
+      if (lastReasoningIdx >= 0) {
+        rawText = paraBlocks.slice(lastReasoningIdx + 1).join('\n\n').trim();
+      }
+    }
 
-    const parts = rawText.split(/\n\s*[*_#]*\s*(?:Next steps|Recommended actions|Key actions)[*_:\s]*\r?\n/i);
+    const parts = rawText.split(/\r?\n\s*(?:[-*•]\s*)?[*_#]*\s*(?:Next steps|Recommended actions|Key actions)[*_:\s]*\r?\n/i);
     const narrativePart = (parts[0] || rawText).trim();
     const stepsPart = (parts[1] || '').trim();
 
