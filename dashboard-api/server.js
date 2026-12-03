@@ -1572,6 +1572,287 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
 });
 
 // ============================================================
+// ADMIN DIAGNOSTIC HISTOGRAM (By Application, Configurable Bin ms + Multi-Baseline)
+// ============================================================
+app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
+  const { dbPath, excludedLabels, includedLabels, sla } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+
+  const fullCurrentId = String(req.params.runId || '');
+  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const parsedBin = Math.round(Number(req.query.binMs));
+  const binMs = Number.isFinite(parsedBin) ? Math.min(10000, Math.max(10, parsedBin)) : 250;
+  const rawCap = String(req.query.capMode || 'auto').toLowerCase();
+  const capMode = rawCap === 'sla2x' || rawCap === 'none' ? rawCap : 'auto';
+
+  const rawBaselineIds = parseListParam(req.query.baselineIds ?? req.query.baselines);
+  const seenBaseRaw = new Set([rawRunId]);
+  const baselineEntries = [];
+  for (const fullId of rawBaselineIds) {
+    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
+    seenBaseRaw.add(cleanRaw);
+    baselineEntries.push({
+      runId: String(fullId),
+      rawId: cleanRaw,
+      label: `#${cleanRaw}`,
+    });
+    if (baselineEntries.length >= 4) break;
+  }
+
+  const appValues = parseListParam(req.query.apps ?? req.query.app);
+  const appMode = req.query.appMode === 'exclude' ? 'exclude' : 'include';
+  const scenValues = parseListParam(req.query.scenarios ?? req.query.scenario);
+  const scenMode = req.query.scenarioMode === 'exclude' ? 'exclude' : 'include';
+  const epValues = parseListParam(req.query.endpoints ?? req.query.endpoint);
+  const epMode = req.query.endpointMode === 'exclude' ? 'exclude' : 'include';
+
+  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+  const conn = await instance.connect();
+  try {
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    const tbl = tbls.includes('performance_history')
+      ? 'performance_history'
+      : tbls.find((t) => t.startsWith('performance_history_'));
+    if (!tbl) {
+      return res.json({
+        ok: true,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        binMs,
+        capMode,
+        apps: [],
+      });
+    }
+
+    const allRawIds = [rawRunId, ...baselineEntries.map((b) => b.rawId)];
+    const runIdListSql = allRawIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
+    const appExpr = "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')";
+    const scenExpr = "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')";
+
+    let where = `CAST(run_id AS VARCHAR) IN (${runIdListSql}) AND elapsed IS NOT NULL`;
+    for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
+      where += ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`;
+    }
+    if (excludedLabels.length > 0) {
+      where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
+    }
+    where += buildInclusionSqlClause(includedLabels);
+    where += buildSqlFilterClause(appExpr, appValues, appMode);
+    where += buildSqlFilterClause(scenExpr, scenValues, scenMode);
+    where += buildSqlFilterClause('CAST(label AS VARCHAR)', epValues, epMode);
+
+    const [statRows, binRows] = await Promise.all([
+      queryAll(
+        conn,
+        `
+        SELECT
+          CAST(run_id AS VARCHAR) AS run_id,
+          ${appExpr} AS app_name,
+          COUNT(*) AS total_samples,
+          ROUND(MIN(GREATEST(elapsed, 0)), 1) AS min_ms,
+          ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_ms,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.50), 1) AS p50_ms,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.90), 1) AS p90_ms,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.95), 1) AS p95_ms,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.99), 1) AS p99_ms,
+          ROUND(MAX(GREATEST(elapsed, 0)), 1) AS max_ms
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY 1, 2
+        ORDER BY total_samples DESC
+      `
+      ),
+      queryAll(
+        conn,
+        `
+        SELECT
+          CAST(run_id AS VARCHAR) AS run_id,
+          ${appExpr} AS app_name,
+          CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT) AS bin_start,
+          COUNT(*) AS tx_count,
+          SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) AS error_count
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY 1, 2, 3
+        ORDER BY 1, 2, 3 ASC
+      `
+      ),
+    ]);
+
+    const statMap = new Map(); // key: `${runId}|${appName}`
+    const orderedAppNames = [];
+    const seenAppNames = new Set();
+    for (const row of statRows) {
+      const rId = String(row.run_id);
+      const appName = String(row.app_name || 'Default App');
+      statMap.set(`${rId}|${appName}`, row);
+      if (rId === rawRunId && !seenAppNames.has(appName)) {
+        seenAppNames.add(appName);
+        orderedAppNames.push(appName);
+      }
+    }
+    for (const row of statRows) {
+      const appName = String(row.app_name || 'Default App');
+      if (!seenAppNames.has(appName)) {
+        seenAppNames.add(appName);
+        orderedAppNames.push(appName);
+      }
+    }
+
+    const binsByKey = new Map(); // key: `${runId}|${appName}`
+    for (const row of binRows) {
+      const key = `${String(row.run_id)}|${String(row.app_name || 'Default App')}`;
+      if (!binsByKey.has(key)) binsByKey.set(key, []);
+      binsByKey.get(key).push({
+        binStart: toNum(row.bin_start, 0),
+        count: toNum(row.tx_count, 0),
+        errorCount: toNum(row.error_count, 0),
+      });
+    }
+
+    const buildAlignedBins = (rawBins, totalSamples, effectiveMaxMs, includeOverflow) => {
+      const safeTotal = Math.max(totalSamples, 1);
+      const bucketMap = new Map();
+      let overflowCount = 0;
+      let overflowErr = 0;
+
+      for (const b of rawBins) {
+        if (b.binStart >= effectiveMaxMs) {
+          overflowCount += b.count;
+          overflowErr += b.errorCount;
+        } else {
+          const prev = bucketMap.get(b.binStart) || { count: 0, errorCount: 0 };
+          prev.count += b.count;
+          prev.errorCount += b.errorCount;
+          bucketMap.set(b.binStart, prev);
+        }
+      }
+
+      const bins = [];
+      let cumulative = 0;
+      for (let start = 0; start < effectiveMaxMs; start += binMs) {
+        const hit = bucketMap.get(start) || { count: 0, errorCount: 0 };
+        cumulative += hit.count;
+        const end = start + binMs;
+        bins.push({
+          binStart: start,
+          binEnd: end,
+          label: `${start.toLocaleString()}–${end.toLocaleString()}`,
+          count: hit.count,
+          errorCount: hit.errorCount,
+          pct: Number(((hit.count / safeTotal) * 100).toFixed(2)),
+          cumulativePct: Number(((cumulative / safeTotal) * 100).toFixed(2)),
+          isOverflow: false,
+        });
+      }
+
+      if (includeOverflow) {
+        cumulative += overflowCount;
+        bins.push({
+          binStart: effectiveMaxMs,
+          binEnd: null,
+          label: `≥ ${effectiveMaxMs.toLocaleString()}`,
+          count: overflowCount,
+          errorCount: overflowErr,
+          pct: Number(((overflowCount / safeTotal) * 100).toFixed(2)),
+          cumulativePct: Number(((cumulative / safeTotal) * 100).toFixed(2)),
+          isOverflow: true,
+        });
+      }
+      return bins;
+    };
+
+    const apps = orderedAppNames.map((appName) => {
+      const s = statMap.get(`${rawRunId}|${appName}`) || null;
+      const baseStatPairs = baselineEntries
+        .map((be) => ({ entry: be, stat: statMap.get(`${be.rawId}|${appName}`) || null }))
+        .filter((p) => p.stat !== null);
+
+      const allStatsForApp = [...(s ? [s] : []), ...baseStatPairs.map((p) => p.stat)];
+      const maxP99Across = Math.max(...allStatsForApp.map((st) => toNum(st.p99_ms, 0)), 0);
+      const maxValAcross = Math.max(...allStatsForApp.map((st) => toNum(st.max_ms, 0)), 0);
+
+      let effectiveMaxMs;
+      if (capMode === 'sla2x') {
+        const target = Math.max(sla.defaultP95Sla * 2, binMs * 4);
+        effectiveMaxMs = Math.min(binMs * 80, Math.ceil(target / binMs) * binMs);
+      } else if (capMode === 'none') {
+        effectiveMaxMs = Math.min(
+          binMs * 120,
+          Math.max(binMs, Math.ceil((maxValAcross + 1) / binMs) * binMs)
+        );
+      } else {
+        const target = Math.max(maxP99Across, sla.defaultP95Sla * 1.25, binMs * 4);
+        effectiveMaxMs = Math.min(binMs * 60, Math.ceil(target / binMs) * binMs);
+      }
+
+      const curRawBins = binsByKey.get(`${rawRunId}|${appName}`) || [];
+      const anyOverflow =
+        curRawBins.some((b) => b.binStart >= effectiveMaxMs) ||
+        baseStatPairs.some(({ entry }) =>
+          (binsByKey.get(`${entry.rawId}|${appName}`) || []).some((b) => b.binStart >= effectiveMaxMs)
+        );
+
+      const totalSamples = s ? toNum(s.total_samples, 0) : 0;
+      const bins = buildAlignedBins(curRawBins, totalSamples, effectiveMaxMs, anyOverflow);
+
+      const baselines = baseStatPairs.map(({ entry, stat }) => {
+        const bSamples = toNum(stat.total_samples, 0);
+        const bRawBins = binsByKey.get(`${entry.rawId}|${appName}`) || [];
+        return {
+          runId: entry.runId,
+          label: entry.label,
+          totalSamples: bSamples,
+          minMs: toNum(stat.min_ms, 0),
+          avgMs: toNum(stat.avg_ms, 0),
+          p50Ms: toNum(stat.p50_ms, 0),
+          p90Ms: toNum(stat.p90_ms, 0),
+          p95Ms: toNum(stat.p95_ms, 0),
+          p99Ms: toNum(stat.p99_ms, 0),
+          maxMs: toNum(stat.max_ms, 0),
+          bins: buildAlignedBins(bRawBins, bSamples, effectiveMaxMs, anyOverflow),
+        };
+      });
+
+      return {
+        appName,
+        totalSamples,
+        minMs: s ? toNum(s.min_ms, 0) : 0,
+        avgMs: s ? toNum(s.avg_ms, 0) : 0,
+        p50Ms: s ? toNum(s.p50_ms, 0) : 0,
+        p90Ms: s ? toNum(s.p90_ms, 0) : 0,
+        p95Ms: s ? toNum(s.p95_ms, 0) : 0,
+        p99Ms: s ? toNum(s.p99_ms, 0) : 0,
+        maxMs: s ? toNum(s.max_ms, 0) : 0,
+        effectiveMaxMs,
+        hasOverflow: anyOverflow,
+        bins,
+        baselines,
+      };
+    });
+
+    return res.json({
+      ok: true,
+      runId: fullCurrentId,
+      baselineRunIds: baselineEntries.map((b) => b.runId),
+      binMs,
+      capMode,
+      apps,
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Histogram query failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Histogram query failed.' });
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
+  }
+});
+
+// ============================================================
 // PERSISTED AI SUMMARIES (DuckDB ai_summaries table)
 // ============================================================
 

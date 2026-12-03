@@ -10,6 +10,55 @@ export interface OfflineAiSummaryPayload {
   updatedAt?: string;
 }
 
+export interface HistogramBin {
+  binStart: number;
+  binEnd: number | null;
+  label: string;
+  count: number;
+  errorCount: number;
+  pct: number;
+  cumulativePct: number;
+  isOverflow?: boolean;
+}
+
+export interface BaselineAppHistogramData {
+  runId: string;
+  label: string;
+  totalSamples: number;
+  minMs: number;
+  avgMs: number;
+  p50Ms: number;
+  p90Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+  bins: HistogramBin[];
+}
+
+export interface AppHistogramData {
+  appName: string;
+  totalSamples: number;
+  minMs: number;
+  avgMs: number;
+  p50Ms: number;
+  p90Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+  effectiveMaxMs: number;
+  hasOverflow: boolean;
+  bins: HistogramBin[];
+  baselines?: BaselineAppHistogramData[];
+}
+
+export interface DiagnosticHistogramPayload {
+  runId: string;
+  baselineRunIds?: string[];
+  binMs: number;
+  capMode: 'auto' | 'sla2x' | 'none';
+  apps: AppHistogramData[];
+}
+
 export interface OfflineReportPayload {
   version: 1;
   exportedAt: string;
@@ -27,6 +76,10 @@ export interface OfflineReportPayload {
   aiSummary?: {
     scopeKey: string;
     payload: OfflineAiSummaryPayload | null;
+  } | null;
+  diagnostics?: {
+    enabled: boolean;
+    histogram: DiagnosticHistogramPayload | null;
   } | null;
 }
 

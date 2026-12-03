@@ -42,6 +42,7 @@ export interface StaticHtmlExportOptions {
   theme: 'dark' | 'light';
   aiSummary?: StaticHtmlAiSummary | null;
   rawErrorDetails?: PerformanceTestRun['errorDetails'];
+  diagnostics?: OfflineReportPayload['diagnostics'];
 }
 
 function esc(val: unknown): string {
@@ -1466,6 +1467,7 @@ export async function exportStaticHtmlReport(opts: StaticHtmlExportOptions): Pro
             opts.scopeKey && opts.aiSummary
               ? { scopeKey: opts.scopeKey, payload: opts.aiSummary }
               : null,
+          diagnostics: opts.diagnostics?.enabled ? opts.diagnostics : null,
         };
         const safeJson = JSON.stringify(payload).replace(/<\//g, '<\\/');
         const safeTitle = esc(`Perf-Delta Report — ${opts.run.name}`);

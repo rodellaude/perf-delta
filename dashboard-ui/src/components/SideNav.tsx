@@ -8,6 +8,7 @@
 import React from 'react';
 import {
   AlertOctagon,
+  BarChart2,
   BookOpen,
   Boxes,
   Database,
@@ -30,6 +31,7 @@ export type DashboardTab =
   | 'compare'
   | 'trends'
   | 'errors'
+  | 'diagnostics'
   | 'glossary'
   | 'register'
   | 'database'
@@ -48,6 +50,7 @@ interface SideNavProps {
   breachCount: number;
   hasBaseline: boolean;
   isAdmin: boolean;
+  showDiagnostics?: boolean;
 }
 
 export const SideNav: React.FC<SideNavProps> = ({
@@ -63,6 +66,7 @@ export const SideNav: React.FC<SideNavProps> = ({
   breachCount,
   hasBaseline,
   isAdmin,
+  showDiagnostics = false,
 }) => {
   const navItems: {
     id: DashboardTab;
@@ -118,6 +122,16 @@ export const SideNav: React.FC<SideNavProps> = ({
       badge: errorCount > 0 ? errorCount.toLocaleString() : '0',
       badgeTone: errorCount > 0 ? 'danger' : 'neutral',
     },
+    ...(!isAdmin && showDiagnostics
+      ? [
+          {
+            id: 'diagnostics' as DashboardTab,
+            label: 'Diagnostic Charts',
+            icon: <BarChart2 className="h-4 w-4 shrink-0" />,
+            badgeTone: 'cyan' as const,
+          },
+        ]
+      : []),
     {
       id: 'glossary',
       label: 'Glossary',
@@ -167,6 +181,18 @@ export const SideNav: React.FC<SideNavProps> = ({
         })}
         {isAdmin && (
           <>
+            <button
+              type="button"
+              onClick={() => onSelectTab('diagnostics')}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'diagnostics'
+                  ? 'bg-[#06B6D4]/15 text-[#22D3EE] border border-[#06B6D4]/40'
+                  : 'text-[#9CA3AF] hover:bg-[#1F2937] hover:text-[#F9FAFB]'
+              }`}
+            >
+              <BarChart2 className="h-4 w-4 shrink-0" />
+              <span>Diagnostic Charts</span>
+            </button>
             <button
               type="button"
               onClick={() => onSelectTab('register')}
@@ -256,6 +282,19 @@ export const SideNav: React.FC<SideNavProps> = ({
           <div className="space-y-1 border-t border-[#1F2937] px-2 pt-2">
             {isAdmin && (
               <>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('diagnostics')}
+                  title={collapsed ? 'Diagnostic Charts' : undefined}
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
+                    activeTab === 'diagnostics'
+                      ? 'bg-[#06B6D4]/15 text-[#22D3EE] border border-[#06B6D4]/35'
+                      : 'border border-transparent text-[#9CA3AF] hover:bg-[#1F2937]/60 hover:text-[#F9FAFB]'
+                  }`}
+                >
+                  <BarChart2 className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span className="truncate">Diagnostic Charts</span>}
+                </button>
                 <button
                   type="button"
                   onClick={() => onSelectTab('register')}

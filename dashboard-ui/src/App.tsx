@@ -29,7 +29,7 @@ import { TelemetryChartsRow } from './components/TelemetryChartsRow';
 import { EndpointAndErrorsSection } from './components/EndpointAndErrorsSection';
 import { LoginModal } from './components/LoginModal';
 import { computeFallbackApdex } from './utils/executiveSummary';
-import { readOfflineReportPayload } from './utils/offlineData';
+import { DiagnosticHistogramPayload, readOfflineReportPayload } from './utils/offlineData';
 
 const ErrorsDiagnosticsView = lazy(() =>
   import('./components/ErrorsDiagnosticsView').then((m) => ({ default: m.ErrorsDiagnosticsView }))
@@ -52,6 +52,11 @@ const SettingsView = lazy(() =>
 const TransactionDrilldownDrawer = lazy(() =>
   import('./components/TransactionDrilldownDrawer').then((m) => ({
     default: m.TransactionDrilldownDrawer,
+  }))
+);
+const DiagnosticChartsView = lazy(() =>
+  import('./components/DiagnosticChartsView').then((m) => ({
+    default: m.DiagnosticChartsView,
   }))
 );
 
@@ -331,10 +336,16 @@ export const App: React.FC = () => {
   });
 
   const [drilldownEndpoint, setDrilldownEndpoint] = useState<EndpointMetric | null>(null);
+  const [includeDiagnosticsInHtml, setIncludeDiagnosticsInHtml] = useState<boolean>(false);
+  const [latestDiagnosticHistogram, setLatestDiagnosticHistogram] =
+    useState<DiagnosticHistogramPayload | null>(offlineData?.diagnostics?.histogram ?? null);
 
   useEffect(() => {
     setDrilldownEndpoint(null);
-  }, [selectedRunId]);
+    if (!isOffline) {
+      setLatestDiagnosticHistogram(null);
+    }
+  }, [selectedRunId, isOffline]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -478,7 +489,12 @@ export const App: React.FC = () => {
     }
     setIsAdmin(false);
     setAdminUsername(null);
-    if (activeTab === 'settings' || activeTab === 'database' || activeTab === 'register') {
+    if (
+      activeTab === 'settings' ||
+      activeTab === 'database' ||
+      activeTab === 'register' ||
+      activeTab === 'diagnostics'
+    ) {
       setActiveTab('overview');
     }
   };
@@ -762,7 +778,70 @@ export const App: React.FC = () => {
     endpointFilter,
   })}`;
 
+  const showDiagnostics = isOffline
+    ? Boolean(offlineData?.diagnostics?.enabled && offlineData?.diagnostics?.histogram)
+    : isAdmin;
+
   const handleExportStaticHtml = async () => {
+    let diagnosticsForExport: {
+      enabled: boolean;
+      histogram: DiagnosticHistogramPayload | null;
+    } | null = null;
+
+    if (isAdmin && includeDiagnosticsInHtml) {
+      const activeBaseKey = baselineRuns
+        .filter((b) => b.source === 'duckdb-vault')
+        .map((b) => b.id)
+        .join(',');
+      const loadedBaseKey = (latestDiagnosticHistogram?.baselineRunIds || []).join(',');
+      let hist = latestDiagnosticHistogram;
+      if (
+        (!hist || hist.runId !== rawSelectedRun.id || loadedBaseKey !== activeBaseKey) &&
+        rawSelectedRun.source === 'duckdb-vault'
+      ) {
+        try {
+          const params = new URLSearchParams();
+          params.set('binMs', String(hist?.binMs ?? 250));
+          params.set('capMode', hist?.capMode ?? 'auto');
+          if (activeBaseKey) {
+            params.set('baselineIds', activeBaseKey);
+          }
+          if (appFilter.values.length > 0) {
+            params.set('appMode', appFilter.mode);
+            params.set('apps', JSON.stringify(appFilter.values));
+          }
+          if (scenarioFilter.values.length > 0) {
+            params.set('scenarioMode', scenarioFilter.mode);
+            params.set('scenarios', JSON.stringify(scenarioFilter.values));
+          }
+          if (endpointFilter.values.length > 0) {
+            params.set('endpointMode', endpointFilter.mode);
+            params.set('endpoints', JSON.stringify(endpointFilter.values));
+          }
+          const res = await fetch(
+            `/api/runs/${encodeURIComponent(rawSelectedRun.id)}/histogram?${params.toString()}`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (data.ok) {
+              hist = {
+                runId: data.runId,
+                baselineRunIds: Array.isArray(data.baselineRunIds) ? data.baselineRunIds : [],
+                binMs: data.binMs,
+                capMode: data.capMode,
+                apps: Array.isArray(data.apps) ? data.apps : [],
+              };
+            }
+          }
+        } catch {
+          // ignore if histogram fetch fails
+        }
+      }
+      if (hist) {
+        diagnosticsForExport = { enabled: true, histogram: hist };
+      }
+    }
+
     const { exportStaticHtmlReport } = await import('./utils/staticHtmlExport');
     await exportStaticHtmlReport({
       run: selectedRun,
@@ -781,6 +860,7 @@ export const App: React.FC = () => {
       theme,
       aiSummary: activeAiSummary,
       rawErrorDetails: rawSelectedRun.errorDetails,
+      diagnostics: diagnosticsForExport,
     });
   };
 
@@ -819,6 +899,7 @@ export const App: React.FC = () => {
           breachCount={breachCount}
           hasBaseline={baselineRuns.length > 0}
           isAdmin={isAdmin}
+          showDiagnostics={showDiagnostics}
         />
 
         <main className="min-w-0 flex-1 space-y-3 px-4 py-3.5 lg:px-6">
@@ -1145,6 +1226,23 @@ export const App: React.FC = () => {
                 assertionFailures={selectedRun.assertionFailures}
                 errorDetails={rawSelectedRun.errorDetails}
                 theme={theme}
+              />
+            )}
+
+            {/* TAB 6b: DIAGNOSTIC CHARTS (Admin only in live mode; opt-in in offline HTML) */}
+            {activeTab === 'diagnostics' && showDiagnostics && (
+              <DiagnosticChartsView
+                run={rawSelectedRun}
+                baselineRuns={rawBaselineRuns}
+                appFilter={appFilter}
+                scenarioFilter={scenarioFilter}
+                endpointFilter={endpointFilter}
+                theme={theme}
+                includeInHtml={includeDiagnosticsInHtml}
+                onToggleIncludeInHtml={setIncludeDiagnosticsInHtml}
+                onHistogramLoaded={setLatestDiagnosticHistogram}
+                offlineMode={isOffline}
+                initialHistogram={offlineData?.diagnostics?.histogram ?? null}
               />
             )}
 
