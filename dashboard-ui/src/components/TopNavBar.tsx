@@ -5,7 +5,7 @@
  * 1-click Read-Only `Share` link, pure-TS `HTML` report export, `JSON` export,
  * and Grafana-style `Login` / `Admin Logout`.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -13,6 +13,7 @@ import {
   Database,
   Download,
   FileCode2,
+  GitCompare,
   LogIn,
   LogOut,
   Moon,
@@ -22,12 +23,14 @@ import {
 } from 'lucide-react';
 import { PerformanceTestRun } from '../types/performance';
 
+export const MAX_BASELINES = 4;
+
 interface TopNavBarProps {
   runs: PerformanceTestRun[];
   selectedRun: PerformanceTestRun;
   onSelectRun: (runId: string) => void;
-  baselineRunId: string;
-  onSelectBaselineRun: (runId: string) => void;
+  baselineRunIds: string[];
+  onChangeBaselineRunIds: (runIds: string[]) => void;
   onShareLink: () => Promise<boolean> | boolean;
   onExportHtml: () => void;
   onExportReport: () => void;
@@ -40,12 +43,19 @@ interface TopNavBarProps {
   onLogout: () => void;
 }
 
+function shortRunCode(run: PerformanceTestRun): string {
+  const m = run.name.match(/#([^\s]+)$/);
+  if (m) return `#${m[1]}`;
+  const clean = run.id.replace(/^vault-[a-z]+-/i, '');
+  return `#${clean}`;
+}
+
 export const TopNavBar: React.FC<TopNavBarProps> = ({
   runs,
   selectedRun,
   onSelectRun,
-  baselineRunId,
-  onSelectBaselineRun,
+  baselineRunIds,
+  onChangeBaselineRunIds,
   onShareLink,
   onExportHtml,
   onExportReport,
@@ -59,6 +69,67 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
 }) => {
   const isVaultRun = selectedRun.source === 'duckdb-vault';
   const [copiedShare, setCopiedShare] = useState(false);
+  const [baseOpen, setBaseOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({ top: 48, left: 260 });
+  const baseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const baseMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const candidateBaselines = runs.filter(
+    (r) =>
+      r.id !== selectedRun.id &&
+      (vaultCount > 0 ? r.source === 'duckdb-vault' : r.source === 'mock')
+  );
+
+  useEffect(() => {
+    if (!baseOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (
+        baseMenuRef.current &&
+        !baseMenuRef.current.contains(t) &&
+        baseBtnRef.current &&
+        !baseBtnRef.current.contains(t)
+      ) {
+        setBaseOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBaseOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [baseOpen]);
+
+  const toggleBaseMenu = () => {
+    if (!baseOpen && baseBtnRef.current) {
+      const rect = baseBtnRef.current.getBoundingClientRect();
+      setPopoverPos({ top: rect.bottom + 6, left: Math.max(8, rect.left) });
+    }
+    setBaseOpen((v) => !v);
+  };
+
+  const toggleBaselineId = (id: string) => {
+    if (baselineRunIds.includes(id)) {
+      onChangeBaselineRunIds(baselineRunIds.filter((x) => x !== id));
+    } else if (baselineRunIds.length < MAX_BASELINES) {
+      onChangeBaselineRunIds([...baselineRunIds, id]);
+    }
+  };
+
+  const selectedBaselines = baselineRunIds
+    .map((id) => runs.find((r) => r.id === id))
+    .filter((r): r is PerformanceTestRun => Boolean(r));
+
+  const baselineTriggerText =
+    selectedBaselines.length === 0
+      ? 'vs Baseline: None'
+      : selectedBaselines.length === 1
+      ? `vs ${selectedBaselines[0].name}`
+      : `vs ${selectedBaselines.length} Bases (${selectedBaselines.map(shortRunCode).join(', ')})`;
 
   const handleShareClick = async () => {
     const ok = await onShareLink();
@@ -115,39 +186,103 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
             <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#9CA3AF]" />
           </div>
 
-          {/* Baseline Run Selector */}
+          {/* Multi-Select Baseline Run Popover (up to 4 baselines) */}
           <div className="relative shrink-0">
-            <select
-              aria-label="Select Baseline Run"
-              value={baselineRunId}
-              onChange={(e) => onSelectBaselineRun(e.target.value)}
-              className="w-[165px] xl:w-[205px] appearance-none truncate rounded border border-[#1F2937] bg-[#111827] py-1 pl-2.5 pr-7 text-[11px] font-medium text-[#9CA3AF] hover:border-[#374151] focus:border-[#06B6D4] focus:outline-none cursor-pointer transition-colors"
-              title="Select a baseline run to compare Current vs Baseline"
+            <button
+              ref={baseBtnRef}
+              type="button"
+              onClick={toggleBaseMenu}
+              aria-label="Select Baseline Runs"
+              aria-expanded={baseOpen}
+              title="Select up to 4 baseline runs to compare side-by-side"
+              className={`flex w-[185px] xl:w-[235px] items-center justify-between gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                selectedBaselines.length > 0
+                  ? 'border-[#06B6D4]/45 bg-[#111827] text-[#F9FAFB] hover:border-[#06B6D4]'
+                  : 'border-[#1F2937] bg-[#111827] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+              }`}
             >
-              <option value="">vs Baseline: None</option>
-              {vaultCount > 0 ? (
-                <optgroup label={`Registered Runs (${vaultCount})`}>
-                  {runs
-                    .filter((r) => r.source === 'duckdb-vault' && r.id !== selectedRun.id)
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        vs {r.name}
-                      </option>
-                    ))}
-                </optgroup>
-              ) : (
-                <optgroup label="Built-in Sample Scenarios (Empty Vault Fallback)">
-                  {runs
-                    .filter((r) => r.source === 'mock' && r.id !== selectedRun.id)
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        vs {r.name}
-                      </option>
-                    ))}
-                </optgroup>
-              )}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#9CA3AF]" />
+              <span className="flex items-center gap-1.5 min-w-0">
+                <GitCompare className="h-3 w-3 shrink-0 text-[#06B6D4]" />
+                <span className="truncate">{baselineTriggerText}</span>
+              </span>
+              <span className="flex items-center gap-1 shrink-0">
+                {selectedBaselines.length > 1 && (
+                  <span className="metric-num rounded bg-[#06B6D4]/20 px-1 py-0.2 text-[9.5px] font-semibold text-[#22D3EE]">
+                    {selectedBaselines.length}/{MAX_BASELINES}
+                  </span>
+                )}
+                <ChevronDown className="h-3 w-3 text-[#9CA3AF]" />
+              </span>
+            </button>
+
+            {baseOpen && (
+              <div
+                ref={baseMenuRef}
+                style={{ top: popoverPos.top, left: popoverPos.left }}
+                className="fixed z-50 w-80 rounded-lg border border-[#374151] bg-[#111827] shadow-2xl overflow-hidden"
+              >
+                <div className="flex items-center justify-between border-b border-[#1F2937] bg-[#0B0F19]/80 px-3 py-2">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#F9FAFB]">
+                      Compare vs Baselines
+                    </div>
+                    <div className="text-[10px] text-[#9CA3AF]">
+                      Select up to {MAX_BASELINES} runs ({selectedBaselines.length}/{MAX_BASELINES} selected)
+                    </div>
+                  </div>
+                  {selectedBaselines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeBaselineRunIds([])}
+                      className="rounded border border-[#1F2937] bg-[#111827] px-2 py-0.5 text-[10.5px] font-medium text-[#9CA3AF] hover:border-[#EF4444]/40 hover:text-[#EF4444]"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-64 overflow-y-auto p-1.5 space-y-1">
+                  {candidateBaselines.map((r) => {
+                    const checked = baselineRunIds.includes(r.id);
+                    const disabled = !checked && baselineRunIds.length >= MAX_BASELINES;
+                    return (
+                      <label
+                        key={r.id}
+                        className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors ${
+                          checked
+                            ? 'border-[#06B6D4]/45 bg-[#06B6D4]/10 text-[#F9FAFB] cursor-pointer'
+                            : disabled
+                            ? 'border-transparent opacity-45 cursor-not-allowed text-[#9CA3AF]'
+                            : 'border-transparent hover:bg-[#1F2937]/60 text-[#D1D5DB] cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={disabled}
+                          onChange={() => toggleBaselineId(r.id)}
+                          className="mt-0.5 h-3.5 w-3.5 rounded border-[#374151] bg-[#0B0F19] text-[#06B6D4] focus:ring-[#06B6D4]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-[11.5px]">{r.name}</div>
+                          <div className="mt-0.5 flex items-center gap-2 metric-num text-[10px] text-[#9CA3AF]">
+                            <span>{r.startedAt ? r.startedAt.slice(0, 10) : '—'}</span>
+                            <span className="text-[#F59E0B]">
+                              P95 {Math.round(r.summary.p95ResponseTimeMs).toLocaleString()} ms
+                            </span>
+                            <span>{r.summary.errorRatePct.toFixed(2)}% err</span>
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                  {candidateBaselines.length === 0 && (
+                    <div className="px-3 py-4 text-center text-xs text-[#9CA3AF]">
+                      No other runs available to compare.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Environment Badge */}

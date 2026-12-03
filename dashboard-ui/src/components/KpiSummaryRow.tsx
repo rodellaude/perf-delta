@@ -11,23 +11,33 @@ import { PerformanceTestRun, TelemetryPoint } from '../types/performance';
 interface KpiSummaryRowProps {
   run: PerformanceTestRun;
   baselineRun?: PerformanceTestRun | null;
+  baselineRuns?: PerformanceTestRun[];
   visibleSeries: TelemetryPoint[];
+}
+
+function shortBaseCode(run: PerformanceTestRun): string {
+  const m = run.name.match(/#([^\s]+)$/);
+  if (m) return `#${m[1]}`;
+  return `#${run.id.replace(/^vault-[a-z]+-/i, '')}`;
 }
 
 function DeltaPill({
   current,
   baseline,
   lowerIsBetter,
+  prefix,
 }: {
   current: number;
   baseline?: number;
   lowerIsBetter: boolean;
+  prefix?: string;
 }) {
   if (baseline === undefined || baseline === null || !Number.isFinite(baseline)) return null;
   if (baseline === 0 && current === 0) {
     return (
-      <span className="inline-flex items-center rounded border border-[#9CA3AF]/30 bg-[#9CA3AF]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#9CA3AF] metric-num">
-        0.0%
+      <span className="inline-flex items-center gap-0.5 rounded border border-[#9CA3AF]/30 bg-[#9CA3AF]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#9CA3AF] metric-num">
+        {prefix && <span className="opacity-75">{prefix}</span>}
+        <span>0.0%</span>
       </span>
     );
   }
@@ -46,8 +56,9 @@ function DeltaPill({
   return (
     <span
       className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold metric-num ${cls}`}
-      title={`Baseline: ${baseline.toLocaleString()}`}
+      title={`${prefix ? `${prefix} ` : ''}Baseline: ${baseline.toLocaleString()}`}
     >
+      {prefix && <span className="opacity-80">{prefix}</span>}
       <span>{arrow}</span>
       <span>
         {sign}
@@ -60,8 +71,16 @@ function DeltaPill({
 export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
   run,
   baselineRun,
+  baselineRuns,
   visibleSeries,
 }) => {
+  const effectiveBaselines: PerformanceTestRun[] =
+    baselineRuns && baselineRuns.length > 0
+      ? baselineRuns
+      : baselineRun
+      ? [baselineRun]
+      : [];
+  const multiBase = effectiveBaselines.length > 1;
   const peakVUs =
     visibleSeries.length > 0
       ? Math.max(...visibleSeries.map((p) => p.vus))
@@ -112,14 +131,27 @@ export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
             </span>
             <span className="metric-num text-xs text-[#06B6D4]">VUs</span>
           </div>
-          {baselineRun && (
+          {!multiBase && effectiveBaselines[0] && (
             <DeltaPill
               current={peakVUs}
-              baseline={baselineRun.summary.peakVUs}
+              baseline={effectiveBaselines[0].summary.peakVUs}
               lowerIsBetter={false}
             />
           )}
         </div>
+        {multiBase && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {effectiveBaselines.map((b) => (
+              <DeltaPill
+                key={b.id}
+                current={peakVUs}
+                baseline={b.summary.peakVUs}
+                lowerIsBetter={false}
+                prefix={shortBaseCode(b)}
+              />
+            ))}
+          </div>
+        )}
         <div className="mt-2 flex items-center justify-between border-t border-[#1F2937]/80 pt-2 text-[11px] text-[#9CA3AF]">
           <span>Total Requests</span>
           <span className="metric-num text-[#F9FAFB]">
@@ -146,14 +178,27 @@ export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
             </span>
             <span className="metric-num text-xs text-[#818CF8]">req/s</span>
           </div>
-          {baselineRun && (
+          {!multiBase && effectiveBaselines[0] && (
             <DeltaPill
               current={avgThroughput}
-              baseline={baselineRun.summary.avgThroughputRps}
+              baseline={effectiveBaselines[0].summary.avgThroughputRps}
               lowerIsBetter={false}
             />
           )}
         </div>
+        {multiBase && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {effectiveBaselines.map((b) => (
+              <DeltaPill
+                key={b.id}
+                current={avgThroughput}
+                baseline={b.summary.avgThroughputRps}
+                lowerIsBetter={false}
+                prefix={shortBaseCode(b)}
+              />
+            ))}
+          </div>
+        )}
         <div className="mt-2 flex items-center justify-between border-t border-[#1F2937]/80 pt-2 text-[11px] text-[#9CA3AF]">
           <span>Transactions / Min</span>
           <span className="metric-num text-[#F9FAFB]">{tpm.toLocaleString()} TPM</span>
@@ -196,10 +241,10 @@ export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
             <span className="metric-num text-xs text-[#9CA3AF]">ms</span>
           </div>
           <div className="flex items-center gap-1.5">
-            {baselineRun && (
+            {!multiBase && effectiveBaselines[0] && (
               <DeltaPill
                 current={avgP95}
-                baseline={baselineRun.summary.p95ResponseTimeMs}
+                baseline={effectiveBaselines[0].summary.p95ResponseTimeMs}
                 lowerIsBetter={true}
               />
             )}
@@ -227,6 +272,19 @@ export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
             )}
           </div>
         </div>
+        {multiBase && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {effectiveBaselines.map((b) => (
+              <DeltaPill
+                key={b.id}
+                current={avgP95}
+                baseline={b.summary.p95ResponseTimeMs}
+                lowerIsBetter={true}
+                prefix={shortBaseCode(b)}
+              />
+            ))}
+          </div>
+        )}
         <div className="mt-2 flex items-center justify-between border-t border-[#1F2937]/80 pt-2 text-[11px] text-[#9CA3AF]">
           <span>SLA Threshold</span>
           <span className="metric-num text-[#F9FAFB]">
@@ -263,10 +321,10 @@ export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
             <span className="metric-num text-xs text-[#9CA3AF]">%</span>
           </div>
           <div className="flex items-center gap-1.5">
-            {baselineRun && (
+            {!multiBase && effectiveBaselines[0] && (
               <DeltaPill
                 current={avgErrorRate}
-                baseline={baselineRun.summary.errorRatePct}
+                baseline={effectiveBaselines[0].summary.errorRatePct}
                 lowerIsBetter={true}
               />
             )}
@@ -283,6 +341,19 @@ export const KpiSummaryRow: React.FC<KpiSummaryRowProps> = ({
             )}
           </div>
         </div>
+        {multiBase && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {effectiveBaselines.map((b) => (
+              <DeltaPill
+                key={b.id}
+                current={avgErrorRate}
+                baseline={b.summary.errorRatePct}
+                lowerIsBetter={true}
+                prefix={shortBaseCode(b)}
+              />
+            ))}
+          </div>
+        )}
         <div className="mt-2 flex items-center justify-between border-t border-[#1F2937]/80 pt-2 text-[11px] text-[#9CA3AF]">
           <span>Failed / SLA Limit</span>
           <span className="metric-num text-[#F9FAFB]">

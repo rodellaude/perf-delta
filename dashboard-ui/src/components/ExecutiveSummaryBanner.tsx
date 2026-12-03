@@ -43,6 +43,7 @@ export interface AiSummaryPayload {
 interface ExecutiveSummaryBannerProps {
   run: PerformanceTestRun;
   baselineRun: PerformanceTestRun | null;
+  baselineRuns?: PerformanceTestRun[];
   selectedApp: string;
   scopeKey: string;
   isAdmin: boolean;
@@ -66,6 +67,7 @@ function renderBoldText(text: string): React.ReactNode {
 export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
   run,
   baselineRun,
+  baselineRuns,
   selectedApp,
   scopeKey,
   isAdmin,
@@ -78,7 +80,8 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
   const [, setCacheTick] = useState(0);
   const aiCacheRef = useRef<Map<string, AiSummaryPayload>>(new Map());
 
-  const summary = synthesizeExecutiveSummary(run, baselineRun, selectedApp);
+  const extraBaselines = (baselineRuns || []).filter((b) => !baselineRun || b.id !== baselineRun.id);
+  const summary = synthesizeExecutiveSummary(run, baselineRun, selectedApp, extraBaselines);
   const baseApdex = baselineRun ? computeFallbackApdex(baselineRun) : null;
   const apdexDelta = baseApdex ? Number((summary.apdex.score - baseApdex.score).toFixed(2)) : null;
 
@@ -297,10 +300,20 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
               baselineRun.summary.p95ResponseTimeMs) *
             100
           : null;
-      const baselineComp =
-        baselineRun && baseDeltaPct !== null
-          ? `${baseDeltaPct > 0 ? '+' : ''}${baseDeltaPct.toFixed(1)}% vs baseline #${cleanBaseId} at ${fmtExecMs(baselineRun.summary.p95ResponseTimeMs)} ms`
-          : 'standalone single-run, no baseline';
+      const baselineComp = (() => {
+        if (!baselineRun || baseDeltaPct === null) return 'standalone single-run, no baseline';
+        const allBases = [baselineRun, ...extraBaselines.filter((b) => b.summary.p95ResponseTimeMs > 0)];
+        if (allBases.length > 1) {
+          return allBases
+            .map((b) => {
+              const bId = b.id.replace(/^vault-[a-z]+-/i, '');
+              const pct = ((run.summary.p95ResponseTimeMs - b.summary.p95ResponseTimeMs) / b.summary.p95ResponseTimeMs) * 100;
+              return `${pct > 0 ? '+' : ''}${pct.toFixed(1)}% vs #${bId} (${fmtExecMs(b.summary.p95ResponseTimeMs)} ms, ${b.summary.avgThroughputRps.toFixed(2)} TPS, ${b.summary.errorRatePct.toFixed(2)}% err)`;
+            })
+            .join('; ');
+        }
+        return `${baseDeltaPct > 0 ? '+' : ''}${baseDeltaPct.toFixed(1)}% vs baseline #${cleanBaseId} at ${fmtExecMs(baselineRun.summary.p95ResponseTimeMs)} ms`;
+      })();
       const runDate = run.startedAt ? run.startedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
       const flowTheme =
         run.scenarios && run.scenarios.length > 0

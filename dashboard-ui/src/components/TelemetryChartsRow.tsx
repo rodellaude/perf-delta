@@ -22,9 +22,18 @@ import {
 import { TelemetryPoint } from '../types/performance';
 import { copyChartContainerAsPng } from '../utils/chartExport';
 
+export interface BaselineSeriesOverlay {
+  id: string;
+  label: string;
+  data: TelemetryPoint[];
+}
+
+const BASELINE_COLORS = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
+
 interface TelemetryChartsRowProps {
   data: TelemetryPoint[];
   baselineData?: TelemetryPoint[];
+  baselineSeries?: BaselineSeriesOverlay[];
   slaP95Ms: number;
   theme?: 'dark' | 'light';
 }
@@ -96,6 +105,7 @@ const TelemetryTooltip: React.FC<CustomTooltipProps> = ({
 export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
   data,
   baselineData,
+  baselineSeries,
   slaP95Ms,
   theme = 'dark',
 }) => {
@@ -105,23 +115,38 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
   const axisStroke = isLight ? '#CBD5E1' : '#6B7280';
   const cursorStroke = isLight ? '#94A3B8' : '#4B5563';
   const activeDotStroke = isLight ? '#FFFFFF' : '#0B0F19';
-  const hasBaseline = Boolean(baselineData && baselineData.length > 0);
+
+  const effectiveOverlays = React.useMemo<Array<BaselineSeriesOverlay & { color: string }>>(() => {
+    const raw =
+      baselineSeries && baselineSeries.length > 0
+        ? baselineSeries.filter((b) => b.data && b.data.length > 0)
+        : baselineData && baselineData.length > 0
+        ? [{ id: 'base-0', label: 'Baseline', data: baselineData }]
+        : [];
+    return raw.slice(0, 4).map((b, i) => ({
+      ...b,
+      color: BASELINE_COLORS[i % BASELINE_COLORS.length],
+    }));
+  }, [baselineSeries, baselineData]);
 
   const chartData = React.useMemo(() => {
-    if (!hasBaseline || !baselineData) return data;
+    if (effectiveOverlays.length === 0) return data;
     return data.map((pt, idx) => {
-      const bIdx = Math.min(
-        Math.round((idx / Math.max(data.length - 1, 1)) * Math.max(baselineData.length - 1, 1)),
-        baselineData.length - 1
-      );
-      const bPt = baselineData[bIdx];
-      return {
-        ...pt,
-        baseThroughput: bPt ? bPt.throughput : undefined,
-        baseP95: bPt ? bPt.p95 : undefined,
-      };
+      const merged: Record<string, unknown> = { ...pt };
+      effectiveOverlays.forEach((ov, oIdx) => {
+        const bIdx = Math.min(
+          Math.round((idx / Math.max(data.length - 1, 1)) * Math.max(ov.data.length - 1, 1)),
+          ov.data.length - 1
+        );
+        const bPt = ov.data[bIdx];
+        if (bPt) {
+          merged[`baseThroughput_${oIdx}`] = bPt.throughput;
+          merged[`baseP95_${oIdx}`] = bPt.p95;
+        }
+      });
+      return merged;
     });
-  }, [data, baselineData, hasBaseline]);
+  }, [data, effectiveOverlays]);
 
   const leftCardRef = useRef<HTMLDivElement>(null);
   const rightCardRef = useRef<HTMLDivElement>(null);
@@ -157,7 +182,7 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
               Synchronized load profile (ramp-up, steady-state, spike, ramp-down)
             </p>
           </div>
-          <div className="flex items-center gap-3 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3 text-[11px]">
             <span className="flex items-center gap-1.5 text-[#9CA3AF]">
               <span className="h-2 w-2 rounded-full bg-[#06B6D4]" />
               Virtual Users
@@ -166,6 +191,15 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
               <span className="h-2 w-2 rounded-full bg-[#6366F1]" />
               Throughput (req/s)
             </span>
+            {effectiveOverlays.map((ov) => (
+              <span key={ov.id} className="flex items-center gap-1 text-[#9CA3AF] metric-num">
+                <span
+                  className="inline-block h-0.5 w-3 border-t-2 border-dashed"
+                  style={{ borderColor: ov.color }}
+                />
+                {ov.label}
+              </span>
+            ))}
             <button
               type="button"
               onClick={handleCopyLeft}
@@ -248,19 +282,20 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
                 activeDot={{ r: 4, fill: '#6366F1', stroke: activeDotStroke, strokeWidth: 2 }}
                 isAnimationActive={false}
               />
-              {hasBaseline && (
+              {effectiveOverlays.map((ov, oIdx) => (
                 <Line
+                  key={ov.id}
                   yAxisId="right"
                   type="monotone"
-                  dataKey="baseThroughput"
-                  name="Baseline Throughput"
-                  stroke="#9CA3AF"
+                  dataKey={`baseThroughput_${oIdx}`}
+                  name={`${ov.label} TPS`}
+                  stroke={ov.color}
                   strokeWidth={1.5}
                   strokeDasharray="4 3"
                   dot={false}
                   isAnimationActive={false}
                 />
-              )}
+              ))}
             </ComposedChart>
           </ResponsiveContainer>
         </div>
@@ -294,6 +329,15 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
               <span className="h-2 w-2 rounded-full bg-[#EF4444]" />
               P99
             </span>
+            {effectiveOverlays.map((ov) => (
+              <span key={ov.id} className="flex items-center gap-1 text-[#9CA3AF] metric-num">
+                <span
+                  className="inline-block h-0.5 w-3 border-t-2 border-dashed"
+                  style={{ borderColor: ov.color }}
+                />
+                {ov.label} P95
+              </span>
+            ))}
             <button
               type="button"
               onClick={handleCopyRight}
@@ -389,18 +433,19 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
                 dot={false}
                 isAnimationActive={false}
               />
-              {hasBaseline && (
+              {effectiveOverlays.map((ov, oIdx) => (
                 <Line
+                  key={ov.id}
                   type="monotone"
-                  dataKey="baseP95"
-                  name="Baseline P95"
-                  stroke="#A855F7"
+                  dataKey={`baseP95_${oIdx}`}
+                  name={`${ov.label} P95`}
+                  stroke={ov.color}
                   strokeWidth={1.6}
                   strokeDasharray="4 3"
                   dot={false}
                   isAnimationActive={false}
                 />
-              )}
+              ))}
             </LineChart>
           </ResponsiveContainer>
         </div>

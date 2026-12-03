@@ -18,7 +18,7 @@ import {
   TelemetryPoint,
   VaultExportPayload,
 } from './types/performance';
-import { TopNavBar } from './components/TopNavBar';
+import { MAX_BASELINES, TopNavBar } from './components/TopNavBar';
 import { DashboardTab, SideNav } from './components/SideNav';
 import { GlobalFilterBar } from './components/GlobalFilterBar';
 import { EMPTY_MULTI_FILTER, MultiFilterState } from './components/MultiSelectFilter';
@@ -253,12 +253,12 @@ export const App: React.FC = () => {
 
   const [runs, setRuns] = useState<PerformanceTestRun[]>(MOCK_TEST_RUNS);
   const [selectedRunId, setSelectedRunId] = useState<string>(MOCK_TEST_RUNS[0].id);
-  const [baselineRunId, setBaselineRunId] = useState<string>('');
+  const [baselineRunIds, setBaselineRunIds] = useState<string[]>([]);
   const [appFilter, setAppFilter] = useState<MultiFilterState>(initialUrlRef.current.appFilter);
   const [scenarioFilter, setScenarioFilter] = useState<MultiFilterState>(initialUrlRef.current.scenarioFilter);
   const [endpointFilter, setEndpointFilter] = useState<MultiFilterState>(initialUrlRef.current.endpointFilter);
   const [scopedTimeSeries, setScopedTimeSeries] = useState<TelemetryPoint[] | null>(null);
-  const [scopedBaseTimeSeries, setScopedBaseTimeSeries] = useState<TelemetryPoint[] | null>(null);
+  const [scopedBaseTimeSeriesMap, setScopedBaseTimeSeriesMap] = useState<Record<string, TelemetryPoint[]>>({});
   const [activeTab, setActiveTab] = useState<DashboardTab>(initialUrlRef.current.tab);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -308,15 +308,25 @@ export const App: React.FC = () => {
     setSelectedRunId(chosenRun);
 
     if (urlInit.base === 'none') {
-      setBaselineRunId('');
-    } else {
-      const matchedBase = matchRunByParam(loadedVaultRuns, urlInit.base);
-      if (matchedBase && matchedBase !== chosenRun) {
-        setBaselineRunId(matchedBase);
+      setBaselineRunIds([]);
+    } else if (urlInit.base) {
+      const matchedBases = [
+        ...new Set(
+          urlInit.base
+            .split(',')
+            .map((part) => matchRunByParam(loadedVaultRuns, part.trim()))
+            .filter((id): id is string => Boolean(id) && id !== chosenRun)
+        ),
+      ].slice(0, MAX_BASELINES);
+      if (matchedBases.length > 0) {
+        setBaselineRunIds(matchedBases);
       } else if (loadedVaultRuns.length > 1) {
-        const fallbackBase = loadedVaultRuns.find((r) => r.id !== chosenRun)?.id || '';
-        setBaselineRunId(fallbackBase);
+        const fallbackBase = loadedVaultRuns.find((r) => r.id !== chosenRun)?.id;
+        setBaselineRunIds(fallbackBase ? [fallbackBase] : []);
       }
+    } else if (loadedVaultRuns.length > 1) {
+      const fallbackBase = loadedVaultRuns.find((r) => r.id !== chosenRun)?.id;
+      setBaselineRunIds(fallbackBase ? [fallbackBase] : []);
     }
     runsLoadedRef.current = true;
   }, []);
@@ -333,7 +343,7 @@ export const App: React.FC = () => {
           } else {
             const validIds = new Set(payload.runs.map((r) => r.id));
             setSelectedRunId((cur) => (validIds.has(cur) ? cur : payload.runs[0].id));
-            setBaselineRunId((cur) => (cur && validIds.has(cur) ? cur : ''));
+            setBaselineRunIds((cur) => cur.filter((id) => validIds.has(id)));
           }
           setApiMode(
             payload.mode === 'live-duckdb-agg'
@@ -347,7 +357,7 @@ export const App: React.FC = () => {
         // Vault is empty — fall back to built-in sample runs
         setRuns(MOCK_TEST_RUNS);
         setSelectedRunId(MOCK_TEST_RUNS[0].id);
-        setBaselineRunId('');
+        setBaselineRunIds([]);
         setApiMode('mock-only');
         runsLoadedRef.current = true;
         return;
@@ -367,7 +377,7 @@ export const App: React.FC = () => {
           } else {
             const validIds = new Set(payload.runs.map((r) => r.id));
             setSelectedRunId((cur) => (validIds.has(cur) ? cur : payload.runs[0].id));
-            setBaselineRunId((cur) => (cur && validIds.has(cur) ? cur : ''));
+            setBaselineRunIds((cur) => cur.filter((id) => validIds.has(id)));
           }
           setApiMode('cached-json');
           return;
@@ -423,15 +433,18 @@ export const App: React.FC = () => {
     [runs, selectedRunId]
   );
 
-  const rawBaselineRun = useMemo(
+  const rawBaselineRuns = useMemo(
     () =>
-      baselineRunId && baselineRunId !== rawSelectedRun.id
-        ? runs.find((r) => r.id === baselineRunId) ?? null
-        : null,
-    [runs, baselineRunId, rawSelectedRun.id]
+      baselineRunIds
+        .filter((id) => id && id !== rawSelectedRun.id)
+        .slice(0, MAX_BASELINES)
+        .map((id) => runs.find((r) => r.id === id))
+        .filter((r): r is PerformanceTestRun => Boolean(r)),
+    [runs, baselineRunIds, rawSelectedRun.id]
   );
 
   useEffect(() => {
+    setBaselineRunIds((prev) => prev.filter((id) => id !== selectedRunId));
     if (skipNextRunResetRef.current) {
       skipNextRunResetRef.current = false;
       return;
@@ -440,13 +453,14 @@ export const App: React.FC = () => {
     setScenarioFilter(EMPTY_MULTI_FILTER);
     setEndpointFilter(EMPTY_MULTI_FILTER);
     setScopedTimeSeries(null);
-    setScopedBaseTimeSeries(null);
+    setScopedBaseTimeSeriesMap({});
   }, [selectedRunId]);
 
   const buildShareUrl = useCallback(() => {
     const params = new URLSearchParams();
     if (selectedRunId) params.set('run', selectedRunId);
-    params.set('base', baselineRunId || 'none');
+    const activeBaseIds = baselineRunIds.filter((id) => id && id !== selectedRunId).slice(0, MAX_BASELINES);
+    params.set('base', activeBaseIds.length > 0 ? activeBaseIds.join(',') : 'none');
     const safeTab = SHAREABLE_TABS.includes(activeTab) ? activeTab : 'overview';
     if (safeTab !== 'overview') params.set('tab', safeTab);
     if (appFilter.values.length > 0) {
@@ -463,7 +477,7 @@ export const App: React.FC = () => {
     }
     const qs = params.toString();
     return `${window.location.origin}${window.location.pathname}${qs ? `?${qs}` : ''}`;
-  }, [selectedRunId, baselineRunId, activeTab, appFilter, scenarioFilter, endpointFilter]);
+  }, [selectedRunId, baselineRunIds, activeTab, appFilter, scenarioFilter, endpointFilter]);
 
   useEffect(() => {
     if (!runsLoadedRef.current) return;
@@ -494,7 +508,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!hasGlobalFilter || rawSelectedRun.source !== 'duckdb-vault') {
       setScopedTimeSeries(null);
-      setScopedBaseTimeSeries(null);
+      setScopedBaseTimeSeriesMap({});
       return;
     }
     let cancelled = false;
@@ -525,29 +539,42 @@ export const App: React.FC = () => {
         if (!cancelled) setScopedTimeSeries(null);
       }
 
-      if (rawBaselineRun && rawBaselineRun.source === 'duckdb-vault') {
-        try {
-          const bRes = await fetch(
-            `/api/runs/${encodeURIComponent(rawBaselineRun.id)}/timeseries?${params.toString()}`
-          );
-          if (bRes.ok && !cancelled) {
-            const bData = (await bRes.json()) as { timeSeries?: TelemetryPoint[] };
-            setScopedBaseTimeSeries(
-              bData.timeSeries && bData.timeSeries.length > 0 ? bData.timeSeries : null
-            );
+      const vaultBases = rawBaselineRuns.filter((b) => b.source === 'duckdb-vault');
+      if (vaultBases.length > 0) {
+        const entries = await Promise.all(
+          vaultBases.map(async (b) => {
+            try {
+              const bRes = await fetch(
+                `/api/runs/${encodeURIComponent(b.id)}/timeseries?${params.toString()}`
+              );
+              if (bRes.ok) {
+                const bData = (await bRes.json()) as { timeSeries?: TelemetryPoint[] };
+                if (bData.timeSeries && bData.timeSeries.length > 0) {
+                  return [b.id, bData.timeSeries] as const;
+                }
+              }
+            } catch {
+              // ignore individual baseline fetch error
+            }
+            return null;
+          })
+        );
+        if (!cancelled) {
+          const nextMap: Record<string, TelemetryPoint[]> = {};
+          for (const e of entries) {
+            if (e) nextMap[e[0]] = e[1];
           }
-        } catch {
-          if (!cancelled) setScopedBaseTimeSeries(null);
+          setScopedBaseTimeSeriesMap(nextMap);
         }
       } else if (!cancelled) {
-        setScopedBaseTimeSeries(null);
+        setScopedBaseTimeSeriesMap({});
       }
     }
     fetchScoped();
     return () => {
       cancelled = true;
     };
-  }, [hasGlobalFilter, rawSelectedRun.id, rawSelectedRun.source, rawBaselineRun, appFilter, scenarioFilter, endpointFilter]);
+  }, [hasGlobalFilter, rawSelectedRun.id, rawSelectedRun.source, rawBaselineRuns, appFilter, scenarioFilter, endpointFilter]);
 
   const availableApps = useMemo(
     () => (rawSelectedRun.apps || []).map((a) => a.appName),
@@ -580,18 +607,30 @@ export const App: React.FC = () => {
     [rawSelectedRun, appFilter, scenarioFilter, endpointFilter, scopedTimeSeries]
   );
 
-  const baselineRun = useMemo(
+  const baselineRuns = useMemo(
     () =>
-      rawBaselineRun
-        ? applyGlobalScope(
-            rawBaselineRun,
-            appFilter,
-            scenarioFilter,
-            endpointFilter,
-            scopedBaseTimeSeries
-          )
-        : null,
-    [rawBaselineRun, appFilter, scenarioFilter, endpointFilter, scopedBaseTimeSeries]
+      rawBaselineRuns.map((b) =>
+        applyGlobalScope(
+          b,
+          appFilter,
+          scenarioFilter,
+          endpointFilter,
+          scopedBaseTimeSeriesMap[b.id] ?? null
+        )
+      ),
+    [rawBaselineRuns, appFilter, scenarioFilter, endpointFilter, scopedBaseTimeSeriesMap]
+  );
+
+  const baselineRun = baselineRuns[0] ?? null;
+
+  const baselineSeriesOverlays = useMemo(
+    () =>
+      baselineRuns.map((b) => {
+        const m = b.name.match(/#([^\s]+)$/);
+        const label = m ? `#${m[1]}` : `#${b.id.replace(/^vault-[a-z]+-/i, '')}`;
+        return { id: b.id, label, data: b.timeSeries };
+      }),
+    [baselineRuns]
   );
 
   const scopedVaultRuns = useMemo(
@@ -661,7 +700,7 @@ export const App: React.FC = () => {
   );
 
   const scopeLabel = describeScope(appFilter, scenarioFilter, endpointFilter);
-  const scopeKey = `${selectedRun.id}|${baselineRun?.id || ''}|${JSON.stringify({
+  const scopeKey = `${selectedRun.id}|${baselineRuns.map((b) => b.id).join(',')}|${JSON.stringify({
     appFilter,
     scenarioFilter,
     endpointFilter,
@@ -671,11 +710,13 @@ export const App: React.FC = () => {
     exportStaticHtmlReport({
       run: selectedRun,
       baselineRun,
+      baselineRuns,
       vaultRuns: scopedVaultRuns,
       visibleSeries,
       scopeLabel,
       theme,
       aiSummary: activeAiSummary,
+      rawErrorDetails: rawSelectedRun.errorDetails,
     });
   };
 
@@ -685,8 +726,8 @@ export const App: React.FC = () => {
         runs={runs}
         selectedRun={rawSelectedRun}
         onSelectRun={setSelectedRunId}
-        baselineRunId={baselineRunId}
-        onSelectBaselineRun={setBaselineRunId}
+        baselineRunIds={baselineRunIds}
+        onChangeBaselineRunIds={(ids) => setBaselineRunIds(ids.slice(0, MAX_BASELINES))}
         onShareLink={handleShareLink}
         onExportHtml={handleExportStaticHtml}
         onExportReport={handleExportReport}
@@ -711,7 +752,7 @@ export const App: React.FC = () => {
           vaultCount={vaultCount}
           errorCount={totalErrorCount}
           breachCount={breachCount}
-          hasBaseline={Boolean(baselineRun)}
+          hasBaseline={baselineRuns.length > 0}
           isAdmin={isAdmin}
         />
 
@@ -723,10 +764,12 @@ export const App: React.FC = () => {
                 Run:{' '}
                 <strong className="font-medium text-[#F9FAFB]">{selectedRun.name}</strong>
               </span>
-              {baselineRun && (
+              {baselineRuns.length > 0 && (
                 <span>
-                  Baseline:{' '}
-                  <strong className="font-medium text-[#A5B4FC]">{baselineRun.name}</strong>
+                  {baselineRuns.length === 1 ? 'Baseline:' : `Baselines (${baselineRuns.length}):`}{' '}
+                  <strong className="font-medium text-[#A5B4FC]">
+                    {baselineRuns.map((b) => b.name).join(' · ')}
+                  </strong>
                 </span>
               )}
               <span>
@@ -791,6 +834,7 @@ export const App: React.FC = () => {
               <ExecutiveSummaryBanner
                 run={selectedRun}
                 baselineRun={baselineRun}
+                baselineRuns={baselineRuns}
                 selectedApp={scopeLabel}
                 scopeKey={scopeKey}
                 isAdmin={isAdmin}
@@ -800,12 +844,13 @@ export const App: React.FC = () => {
               <KpiSummaryRow
                 run={selectedRun}
                 baselineRun={baselineRun}
+                baselineRuns={baselineRuns}
                 visibleSeries={hasGlobalFilter && !scopedTimeSeries ? [] : visibleSeries}
               />
 
               <TelemetryChartsRow
                 data={visibleSeries}
-                baselineData={baselineRun?.timeSeries}
+                baselineSeries={baselineSeriesOverlays}
                 slaP95Ms={selectedRun.sla.p95Ms}
                 theme={theme}
               />
@@ -923,6 +968,7 @@ export const App: React.FC = () => {
             <EndpointAndErrorsSection
               run={selectedRun}
               baselineRun={baselineRun}
+              baselineRuns={baselineRuns}
               selectedApp="ALL"
               onSelectApp={(a) =>
                 setAppFilter(a === 'ALL' ? EMPTY_MULTI_FILTER : { mode: 'include', values: [a] })
@@ -942,6 +988,7 @@ export const App: React.FC = () => {
             <EndpointAndErrorsSection
               run={selectedRun}
               baselineRun={baselineRun}
+              baselineRuns={baselineRuns}
               selectedApp="ALL"
               onSelectApp={(a) =>
                 setAppFilter(a === 'ALL' ? EMPTY_MULTI_FILTER : { mode: 'include', values: [a] })
@@ -961,6 +1008,7 @@ export const App: React.FC = () => {
             <EndpointAndErrorsSection
               run={selectedRun}
               baselineRun={baselineRun}
+              baselineRuns={baselineRuns}
               selectedApp="ALL"
               onSelectApp={(a) =>
                 setAppFilter(a === 'ALL' ? EMPTY_MULTI_FILTER : { mode: 'include', values: [a] })
@@ -980,6 +1028,7 @@ export const App: React.FC = () => {
             <EndpointAndErrorsSection
               run={selectedRun}
               baselineRun={baselineRun}
+              baselineRuns={baselineRuns}
               selectedApp="ALL"
               onSelectApp={(a) =>
                 setAppFilter(a === 'ALL' ? EMPTY_MULTI_FILTER : { mode: 'include', values: [a] })
@@ -1009,7 +1058,7 @@ export const App: React.FC = () => {
               timeSeries={visibleSeries}
               httpErrors={selectedRun.httpErrors}
               assertionFailures={selectedRun.assertionFailures}
-              errorDetails={selectedRun.errorDetails}
+              errorDetails={rawSelectedRun.errorDetails}
               theme={theme}
             />
           )}
@@ -1036,7 +1085,7 @@ export const App: React.FC = () => {
           {activeTab === 'database' && isAdmin && (
             <DatabaseExplorerView
               currentRunId={rawSelectedRun.id}
-              baselineRunId={baselineRunId}
+              baselineRunId={baselineRunIds[0] || ''}
             />
           )}
 

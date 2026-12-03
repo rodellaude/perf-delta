@@ -300,11 +300,16 @@ export const ErrorsDiagnosticsView: React.FC<ErrorsDiagnosticsViewProps> = ({
       <div className="rounded-lg border border-[#1F2937] bg-[#111827] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] px-3.5 py-2.5">
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
-              Detailed Error &amp; URL Drilldown
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                Detailed Error &amp; URL Drilldown
+              </h3>
+              <span className="rounded border border-[#06B6D4]/35 bg-[#06B6D4]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#22D3EE]">
+                Sub-sampler level · Unfiltered by global include/exclude
+              </span>
+            </div>
             <p className="text-[11px] text-[#9CA3AF]">
-              Per-transaction HTTP codes, request URLs, response messages, and assertion failure details
+              Per-request HTTP codes, failing URLs, response messages, and assertion failure details
             </p>
           </div>
           <div className="relative no-print">

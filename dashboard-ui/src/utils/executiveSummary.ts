@@ -91,7 +91,8 @@ function shortenUrlPath(rawUrl?: string): string {
 export function synthesizeExecutiveSummary(
   run: PerformanceTestRun,
   baselineRun: PerformanceTestRun | null,
-  selectedApp: string
+  selectedApp: string,
+  extraBaselines: PerformanceTestRun[] = []
 ): ExecutiveSummaryResult {
   const apdex = computeFallbackApdex(run);
   const rtEnabled = run.sla.rtEnabled !== false;
@@ -155,6 +156,16 @@ export function synthesizeExecutiveSummary(
     const curP95 = fmtExecMs(run.summary.p95ResponseTimeMs);
     if (!baselineRun || baselineRun.summary.p95ResponseTimeMs <= 0) {
       return `Overall **${rtMetric}** latency was **${curP95} ms**${breachSummaryPhrase}.`;
+    }
+    const allBases = [baselineRun, ...extraBaselines.filter((b) => b.id !== baselineRun.id && b.summary.p95ResponseTimeMs > 0)];
+    if (allBases.length > 1) {
+      const comps = allBases.map((b) => {
+        const bId = b.id.replace(/^vault-[a-z]+-/i, '');
+        const pct = ((run.summary.p95ResponseTimeMs - b.summary.p95ResponseTimeMs) / b.summary.p95ResponseTimeMs) * 100;
+        const sign = pct > 0 ? '+' : '';
+        return `**${sign}${pct.toFixed(1)}%** vs **#${bId}** (**${fmtExecMs(b.summary.p95ResponseTimeMs)} ms**)`;
+      });
+      return `Overall **${rtMetric}** latency reached **${curP95} ms** (${comps.join(', ')})${breachSummaryPhrase}.`;
     }
     const diffPct =
       ((run.summary.p95ResponseTimeMs - baselineRun.summary.p95ResponseTimeMs) /

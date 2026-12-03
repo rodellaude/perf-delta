@@ -31,6 +31,7 @@ import {
 interface EndpointAndErrorsSectionProps {
   run: PerformanceTestRun;
   baselineRun?: PerformanceTestRun | null;
+  baselineRuns?: PerformanceTestRun[];
   selectedApp: string;
   onSelectApp: (app: string) => void;
   endpoints: EndpointMetric[];
@@ -40,6 +41,12 @@ interface EndpointAndErrorsSectionProps {
   assertionFailures: AssertionFailure[];
   errorRateSlaPct: number;
   forcedView?: 'applications' | 'endpoints' | 'scenarios' | 'compare';
+}
+
+function shortBaseTag(run: PerformanceTestRun): string {
+  const m = run.name.match(/#([^\s]+)$/);
+  if (m) return `#${m[1]}`;
+  return `#${run.id.replace(/^vault-[a-z]+-/i, '')}`;
 }
 
 type SortKey = keyof Pick<
@@ -84,6 +91,7 @@ function InlineDelta({
 export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> = ({
   run,
   baselineRun,
+  baselineRuns,
   selectedApp,
   onSelectApp,
   endpoints,
@@ -104,35 +112,22 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
   const rtEnabled = run.sla.rtEnabled !== false;
   const errEnabled = run.sla.errorEnabled !== false;
 
-  const baseEndpointMap = useMemo(() => {
-    const map = new Map<string, EndpointMetric>();
-    if (baselineRun) {
-      for (const ep of baselineRun.endpoints) {
-        map.set(ep.endpoint, ep);
-      }
-    }
-    return map;
-  }, [baselineRun]);
+  const effectiveBaselines = useMemo<PerformanceTestRun[]>(() => {
+    if (baselineRuns && baselineRuns.length > 0) return baselineRuns;
+    return baselineRun ? [baselineRun] : [];
+  }, [baselineRuns, baselineRun]);
 
-  const baseScenarioMap = useMemo(() => {
-    const map = new Map<string, ScenarioMetric>();
-    if (baselineRun?.scenarios) {
-      for (const sc of baselineRun.scenarios) {
-        map.set(`${sc.appName}|${sc.scenario}`, sc);
-      }
-    }
-    return map;
-  }, [baselineRun]);
-
-  const baseAppMap = useMemo(() => {
-    const map = new Map<string, AppHealthMetric>();
-    if (baselineRun?.apps) {
-      for (const ap of baselineRun.apps) {
-        map.set(ap.appName, ap);
-      }
-    }
-    return map;
-  }, [baselineRun]);
+  const baseLookups = useMemo(() => {
+    return effectiveBaselines.map((b) => {
+      const epMap = new Map<string, EndpointMetric>();
+      for (const ep of b.endpoints) epMap.set(ep.endpoint, ep);
+      const scMap = new Map<string, ScenarioMetric>();
+      for (const sc of b.scenarios || []) scMap.set(`${sc.appName}|${sc.scenario}`, sc);
+      const appMap = new Map<string, AppHealthMetric>();
+      for (const ap of b.apps || []) appMap.set(ap.appName, ap);
+      return { run: b, tag: shortBaseTag(b), epMap, scMap, appMap };
+    });
+  }, [effectiveBaselines]);
 
   const appFilteredEndpoints = useMemo(() => {
     if (selectedApp === 'ALL') return endpoints;
@@ -371,14 +366,17 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                   <th className="px-3 py-2 text-right">Requests</th>
                   <th className="px-3 py-2 text-right">TPS</th>
                   <th className="px-3 py-2 text-right">P95 (ms)</th>
-                  {baselineRun && <th className="px-3 py-2 text-right">vs Base P95</th>}
+                  {baseLookups.map((bl) => (
+                    <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                      {baseLookups.length === 1 ? 'vs Base P95' : `vs ${bl.tag} P95`}
+                    </th>
+                  ))}
                   <th className="px-3 py-2 text-right">Tx SLA</th>
                   <th className="px-3 py-2 text-right">Error %</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2937]/70">
                 {appFilteredScenarios.map((sc) => {
-                  const baseSc = baseScenarioMap.get(`${sc.appName}|${sc.scenario}`);
                   const hasSlaFail = rtEnabled && sc.passedLabels < sc.totalLabels;
                   return (
                     <tr
@@ -396,11 +394,18 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                       <td className="metric-num px-3 py-2 text-right font-semibold text-[#F59E0B]">
                         {sc.p95.toLocaleString()}
                       </td>
-                      {baselineRun && (
-                        <td className="px-3 py-2 text-right">
-                          <InlineDelta cur={sc.p95} base={baseSc?.p95} lowerIsBetter={true} />
-                        </td>
-                      )}
+                      {baseLookups.map((bl) => {
+                        const baseSc = bl.scMap.get(`${sc.appName}|${sc.scenario}`);
+                        return (
+                          <td
+                            key={bl.run.id}
+                            className="whitespace-nowrap px-3 py-2 text-right"
+                            title={baseSc ? `${bl.tag}: ${baseSc.p95.toLocaleString()} ms` : undefined}
+                          >
+                            <InlineDelta cur={sc.p95} base={baseSc?.p95} lowerIsBetter={true} />
+                          </td>
+                        );
+                      })}
                       <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
                         {rtEnabled ? `${sc.passedLabels} / ${sc.totalLabels}` : `${sc.totalLabels} Tx`}
                       </td>
@@ -421,7 +426,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                 {appFilteredScenarios.length === 0 && (
                   <tr>
                     <td
-                      colSpan={baselineRun ? 8 : 7}
+                      colSpan={7 + baseLookups.length}
                       className="px-4 py-8 text-center text-xs text-[#9CA3AF]"
                     >
                       No scenario (thread group) records available for this run. If using the live server, restart <code className="text-[#22D3EE]">launch-dashboard.ps1</code> or register runs with <code className="text-[#22D3EE]">register.ps1</code>.
@@ -470,11 +475,15 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                   <th className="px-3 py-2 text-right">Peak VUs</th>
                   <th className="px-3 py-2 text-right">Samples</th>
                   <th className="px-3 py-2 text-right">TPS</th>
-                  {baselineRun && <th className="px-3 py-2 text-right">TPS Δ</th>}
+                  {baseLookups.length === 1 && <th className="px-3 py-2 text-right">TPS Δ</th>}
                   <th className="px-3 py-2 text-right">Avg (ms)</th>
                   <th className="px-3 py-2 text-right">P90 (ms)</th>
                   <th className="px-3 py-2 text-right">P95 (ms)</th>
-                  {baselineRun && <th className="px-3 py-2 text-right">P95 Δ</th>}
+                  {baseLookups.map((bl) => (
+                    <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                      {baseLookups.length === 1 ? 'P95 Δ' : `vs ${bl.tag} P95`}
+                    </th>
+                  ))}
                   <th className="px-3 py-2 text-right">P99 (ms)</th>
                   <th className="px-3 py-2 text-right">Error %</th>
                   <th className="px-3 py-2 text-right">Apdex</th>
@@ -485,7 +494,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                 {apps
                   .filter((a) => !search.trim() || a.appName.toLowerCase().includes(search.trim().toLowerCase()))
                   .map((a) => {
-                    const baseApp = baseAppMap.get(a.appName);
+                    const primaryBaseApp = baseLookups[0]?.appMap.get(a.appName);
                     const appEps = endpoints.filter((ep) => ep.appName === a.appName);
                     const totalTx = appEps.length;
                     const passedTx = appEps.filter((ep) => {
@@ -524,9 +533,9 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                         <td className="metric-num px-3 py-2 text-right text-[#06B6D4]">
                           {a.throughput.toFixed(2)}
                         </td>
-                        {baselineRun && (
+                        {baseLookups.length === 1 && (
                           <td className="px-3 py-2 text-right">
-                            <InlineDelta cur={a.throughput} base={baseApp?.throughput} lowerIsBetter={false} />
+                            <InlineDelta cur={a.throughput} base={primaryBaseApp?.throughput} lowerIsBetter={false} />
                           </td>
                         )}
                         <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
@@ -538,11 +547,14 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                         <td className="metric-num px-3 py-2 text-right font-semibold text-[#F59E0B]">
                           {a.p95.toLocaleString()}
                         </td>
-                        {baselineRun && (
-                          <td className="px-3 py-2 text-right">
-                            <InlineDelta cur={a.p95} base={baseApp?.p95} lowerIsBetter={true} />
-                          </td>
-                        )}
+                        {baseLookups.map((bl) => {
+                          const bApp = bl.appMap.get(a.appName);
+                          return (
+                            <td key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                              <InlineDelta cur={a.p95} base={bApp?.p95} lowerIsBetter={true} />
+                            </td>
+                          );
+                        })}
                         <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
                           {a.p99.toLocaleString()}
                         </td>
@@ -574,7 +586,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                   })}
                 {apps.length === 0 && (
                   <tr>
-                    <td colSpan={baselineRun ? 13 : 11} className="px-4 py-8 text-center text-xs text-[#9CA3AF]">
+                    <td colSpan={11 + baseLookups.length + (baseLookups.length === 1 ? 1 : 0)} className="px-4 py-8 text-center text-xs text-[#9CA3AF]">
                       No application breakdown records available for this run.
                     </td>
                   </tr>
@@ -606,14 +618,17 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                     <th className="px-3 py-2 text-right">Requests</th>
                     <th className="px-3 py-2 text-right">TPS</th>
                     <th className="px-3 py-2 text-right">P95 (ms)</th>
-                    {baselineRun && <th className="px-3 py-2 text-right">P95 Δ</th>}
+                    {baseLookups.map((bl) => (
+                      <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                        {baseLookups.length === 1 ? 'P95 Δ' : `vs ${bl.tag}`}
+                      </th>
+                    ))}
                     <th className="px-3 py-2 text-right">Error %</th>
                     <th className="px-3 py-2 text-right">Apdex</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1F2937]/70">
                   {apps.map((a) => {
-                    const baseApp = baseAppMap.get(a.appName);
                     return (
                       <tr key={a.appName} className="hover:bg-[#1F2937]/40">
                         <td className="px-3 py-2 font-semibold text-[#F9FAFB]">{a.appName}</td>
@@ -626,11 +641,14 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                         <td className="metric-num px-3 py-2 text-right font-semibold text-[#F9FAFB]">
                           {a.p95.toLocaleString()}
                         </td>
-                        {baselineRun && (
-                          <td className="px-3 py-2 text-right">
-                            <InlineDelta cur={a.p95} base={baseApp?.p95} lowerIsBetter={true} />
-                          </td>
-                        )}
+                        {baseLookups.map((bl) => {
+                          const bApp = bl.appMap.get(a.appName);
+                          return (
+                            <td key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                              <InlineDelta cur={a.p95} base={bApp?.p95} lowerIsBetter={true} />
+                            </td>
+                          );
+                        })}
                         <td className="metric-num px-3 py-2 text-right text-[#10B981]">
                           {a.errorPct.toFixed(2)}%
                         </td>
@@ -651,104 +669,117 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
                 Current vs Baseline Scorecard
               </h3>
+              {baseLookups.length > 1 && (
+                <span className="metric-num text-[10.5px] text-[#22D3EE]">
+                  {baseLookups.length} baselines
+                </span>
+              )}
             </div>
-            {!baselineRun ? (
+            {baseLookups.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#9CA3AF]">
-                Select a <strong>Baseline Run</strong> in the top navigation bar to compare run-over-run deltas.
+                Select one or more <strong>Baseline Runs</strong> in the top navigation bar to compare run-over-run deltas.
               </div>
             ) : (
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#1F2937] bg-[#0B0F19]/60 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-                    <th className="px-3 py-2">Metric</th>
-                    <th className="px-3 py-2 text-right">Current</th>
-                    <th className="px-3 py-2 text-right">Baseline</th>
-                    <th className="px-3 py-2 text-right">Delta</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1F2937]/70">
-                  <tr>
-                    <td className="px-3 py-2 font-medium text-[#F9FAFB]">Peak Virtual Users</td>
-                    <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
-                      {run.summary.peakVUs.toLocaleString()} VU
-                    </td>
-                    <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
-                      {baselineRun.summary.peakVUs.toLocaleString()} VU
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <InlineDelta
-                        cur={run.summary.peakVUs}
-                        base={baselineRun.summary.peakVUs}
-                        lowerIsBetter={false}
-                      />
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3 py-2 font-medium text-[#F9FAFB]">Avg Throughput</td>
-                    <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
-                      {run.summary.avgThroughputRps.toFixed(2)} req/s
-                    </td>
-                    <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
-                      {baselineRun.summary.avgThroughputRps.toFixed(2)} req/s
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <InlineDelta
-                        cur={run.summary.avgThroughputRps}
-                        base={baselineRun.summary.avgThroughputRps}
-                        lowerIsBetter={false}
-                      />
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3 py-2 font-medium text-[#F9FAFB]">P95 Response Time</td>
-                    <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
-                      {run.summary.p95ResponseTimeMs.toLocaleString()} ms
-                    </td>
-                    <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
-                      {baselineRun.summary.p95ResponseTimeMs.toLocaleString()} ms
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <InlineDelta
-                        cur={run.summary.p95ResponseTimeMs}
-                        base={baselineRun.summary.p95ResponseTimeMs}
-                        lowerIsBetter={true}
-                      />
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3 py-2 font-medium text-[#F9FAFB]">Error Rate</td>
-                    <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
-                      {run.summary.errorRatePct.toFixed(2)}%
-                    </td>
-                    <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
-                      {baselineRun.summary.errorRatePct.toFixed(2)}%
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <InlineDelta
-                        cur={run.summary.errorRatePct}
-                        base={baselineRun.summary.errorRatePct}
-                        lowerIsBetter={true}
-                      />
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="px-3 py-2 font-medium text-[#F9FAFB]">Total Requests</td>
-                    <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
-                      {run.summary.totalRequests.toLocaleString()}
-                    </td>
-                    <td className="metric-num px-3 py-2 text-right text-[#9CA3AF]">
-                      {baselineRun.summary.totalRequests.toLocaleString()}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      <InlineDelta
-                        cur={run.summary.totalRequests}
-                        base={baselineRun.summary.totalRequests}
-                        lowerIsBetter={false}
-                      />
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1F2937] bg-[#0B0F19]/60 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                      <th className="px-3 py-2">Metric</th>
+                      <th className="whitespace-nowrap px-3 py-2 text-right">Current</th>
+                      {baseLookups.length === 1 ? (
+                        <>
+                          <th className="whitespace-nowrap px-3 py-2 text-right">
+                            Base ({baseLookups[0].tag})
+                          </th>
+                          <th className="whitespace-nowrap px-3 py-2 text-right">Delta</th>
+                        </>
+                      ) : (
+                        baseLookups.map((bl) => (
+                          <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                            vs {bl.tag}
+                          </th>
+                        ))
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1F2937]/70">
+                    {[
+                      {
+                        label: 'Peak Virtual Users',
+                        cur: run.summary.peakVUs,
+                        fmt: (v: number) => `${v.toLocaleString()} VU`,
+                        getBase: (b: PerformanceTestRun) => b.summary.peakVUs,
+                        lowerIsBetter: false,
+                      },
+                      {
+                        label: 'Avg Throughput',
+                        cur: run.summary.avgThroughputRps,
+                        fmt: (v: number) => `${v.toFixed(2)} req/s`,
+                        getBase: (b: PerformanceTestRun) => b.summary.avgThroughputRps,
+                        lowerIsBetter: false,
+                      },
+                      {
+                        label: 'P95 Response Time',
+                        cur: run.summary.p95ResponseTimeMs,
+                        fmt: (v: number) => `${v.toLocaleString()} ms`,
+                        getBase: (b: PerformanceTestRun) => b.summary.p95ResponseTimeMs,
+                        lowerIsBetter: true,
+                      },
+                      {
+                        label: 'Error Rate',
+                        cur: run.summary.errorRatePct,
+                        fmt: (v: number) => `${v.toFixed(2)}%`,
+                        getBase: (b: PerformanceTestRun) => b.summary.errorRatePct,
+                        lowerIsBetter: true,
+                      },
+                      {
+                        label: 'Total Requests',
+                        cur: run.summary.totalRequests,
+                        fmt: (v: number) => v.toLocaleString(),
+                        getBase: (b: PerformanceTestRun) => b.summary.totalRequests,
+                        lowerIsBetter: false,
+                      },
+                    ].map((row) => (
+                      <tr key={row.label}>
+                        <td className="whitespace-nowrap px-3 py-2 font-medium text-[#F9FAFB]">
+                          {row.label}
+                        </td>
+                        <td className="metric-num whitespace-nowrap px-3 py-2 text-right text-[#F9FAFB]">
+                          {row.fmt(row.cur)}
+                        </td>
+                        {baseLookups.length === 1 ? (
+                          <>
+                            <td className="metric-num whitespace-nowrap px-3 py-2 text-right text-[#9CA3AF]">
+                              {row.fmt(row.getBase(baseLookups[0].run))}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right">
+                              <InlineDelta
+                                cur={row.cur}
+                                base={row.getBase(baseLookups[0].run)}
+                                lowerIsBetter={row.lowerIsBetter}
+                              />
+                            </td>
+                          </>
+                        ) : (
+                          baseLookups.map((bl) => {
+                            const bv = row.getBase(bl.run);
+                            return (
+                              <td key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                                <div className="metric-num text-[10.5px] text-[#9CA3AF]">{row.fmt(bv)}</div>
+                                <InlineDelta
+                                  cur={row.cur}
+                                  base={bv}
+                                  lowerIsBetter={row.lowerIsBetter}
+                                />
+                              </td>
+                            );
+                          })
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>
@@ -799,9 +830,11 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                           </span>
                         </th>
                       ))}
-                      {baselineRun && (
-                        <th className="whitespace-nowrap px-3 py-2 text-right">P95 Δ</th>
-                      )}
+                      {baseLookups.map((bl) => (
+                        <th key={bl.run.id} className="whitespace-nowrap px-3 py-2 text-right">
+                          {baseLookups.length === 1 ? 'P95 Δ' : `vs ${bl.tag}`}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1F2937]/70">
@@ -815,7 +848,6 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                           ? ep.errorBreached
                           : errEnabled && ep.errorPct > errorRateSlaPct;
                       const rowBreach = p95Breach || errBreach;
-                      const baseEp = baseEndpointMap.get(ep.endpoint);
 
                       return (
                         <tr
@@ -870,18 +902,25 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                           >
                             {ep.errorPct.toFixed(2)}%
                           </td>
-                          {baselineRun && (
-                            <td className="whitespace-nowrap px-3 py-2 text-right">
-                              <InlineDelta cur={ep.p95} base={baseEp?.p95} lowerIsBetter={true} />
-                            </td>
-                          )}
+                          {baseLookups.map((bl) => {
+                            const bEp = bl.epMap.get(ep.endpoint);
+                            return (
+                              <td
+                                key={bl.run.id}
+                                className="whitespace-nowrap px-3 py-2 text-right"
+                                title={bEp ? `${bl.tag}: ${bEp.p95.toLocaleString()} ms` : undefined}
+                              >
+                                <InlineDelta cur={ep.p95} base={bEp?.p95} lowerIsBetter={true} />
+                              </td>
+                            );
+                          })}
                         </tr>
                       );
                     })}
                     {filteredEndpoints.length === 0 && (
                       <tr>
                         <td
-                          colSpan={baselineRun ? 10 : 9}
+                          colSpan={9 + baseLookups.length}
                           className="px-4 py-8 text-center text-xs text-[#9CA3AF]"
                         >
                           No transactions match the current filter.

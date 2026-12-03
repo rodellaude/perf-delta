@@ -403,10 +403,15 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
     });
 
     const rawErrRows = (errsByRun.get(rid) || []).filter((d) => !isExcludedLabel(d.endpoint, exclSet));
-    const nonContainer = rawErrRows.filter(
+    // Detailed Error & URL Drilldown stays at sub-sampler level (unaffected by global include/exclude filters,
+    // excluding only hardcoded bzm - Parallel Controller and JMeter Transaction Controller container rows).
+    const unfilteredErrRows = (errsByRun.get(rid) || []).filter(
+      (d) => !String(d.endpoint || '').trim().toLowerCase().includes('bzm - parallel controller')
+    );
+    const nonContainer = unfilteredErrRows.filter(
       (d) => !/^Number of samples in transaction/i.test(String(d.response_message || ''))
     );
-    const finalDet = nonContainer.length > 0 ? nonContainer : rawErrRows;
+    const finalDet = nonContainer.length > 0 ? nonContainer : unfilteredErrRows;
 
     const errorDetails = finalDet.slice(0, 60).map((d) => ({
       appName: String(d.app_name || ''),
@@ -729,8 +734,10 @@ async function fetchRunsFromDuckDB() {
           }));
         }
 
+        // Detailed Error & URL Drilldown always stays at sub-sampler level — never filtered by
+        // global label_inclusions or label_exclusions (only hardcoded bzm - Parallel Controller).
         let errorDetails = [];
-        if (failedSamples > 0) {
+        {
           const urlSql = cols.has('URL') ? 'CAST(URL AS VARCHAR)' : 'CAST(NULL AS VARCHAR)';
           const codeSql = cols.has('responseCode')
             ? "REGEXP_REPLACE(CAST(responseCode AS VARCHAR), '\\.0$', '')"
@@ -752,7 +759,9 @@ async function fetchRunsFromDuckDB() {
               ${fmSql} AS failure_message,
               COUNT(*) AS error_count
             FROM ${tbl}
-            WHERE CAST(run_id AS VARCHAR) = '${ridEsc}' AND NOT (${isPassExpr}) ${exclSql}
+            WHERE CAST(run_id AS VARCHAR) = '${ridEsc}'
+              AND NOT (${isPassExpr})
+              AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%bzm - parallel controller%'
             GROUP BY 1, 2, 3, 4, 5, 6, 7
             ORDER BY error_count DESC
             LIMIT 60

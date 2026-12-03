@@ -22,11 +22,13 @@ export interface StaticHtmlAiSummary {
 export interface StaticHtmlExportOptions {
   run: PerformanceTestRun;
   baselineRun: PerformanceTestRun | null;
+  baselineRuns?: PerformanceTestRun[];
   vaultRuns?: PerformanceTestRun[];
   visibleSeries: TelemetryPoint[];
   scopeLabel: string;
   theme: 'dark' | 'light';
   aiSummary?: StaticHtmlAiSummary | null;
+  rawErrorDetails?: PerformanceTestRun['errorDetails'];
 }
 
 function esc(val: unknown): string {
@@ -171,7 +173,15 @@ function buildSvgLineChart(opts: {
 }
 
 export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string {
-  const { run, baselineRun, vaultRuns = [], visibleSeries, scopeLabel, theme, aiSummary } = opts;
+  const { run, baselineRun, baselineRuns, vaultRuns = [], visibleSeries, scopeLabel, theme, aiSummary, rawErrorDetails } = opts;
+  const effectiveBaselines: PerformanceTestRun[] =
+    baselineRuns && baselineRuns.length > 0
+      ? baselineRuns
+      : baselineRun
+      ? [baselineRun]
+      : [];
+  const primaryBaseline = effectiveBaselines[0] ?? null;
+  const extraBaselines = effectiveBaselines.slice(1);
   const chronoVaultRuns = [...vaultRuns].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   const trendSeriesPoints: TelemetryPoint[] = chronoVaultRuns.map((r) => {
     const m = r.name.match(/#([^\s]+)$/);
@@ -242,7 +252,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       .filter(Boolean)
       .join('');
   })();
-  const summary = synthesizeExecutiveSummary(run, baselineRun, scopeLabel);
+  const summary = synthesizeExecutiveSummary(run, primaryBaseline, scopeLabel, extraBaselines);
   const baseApdex = baselineRun ? computeFallbackApdex(baselineRun) : null;
   const apdexDelta = baseApdex ? Number((summary.apdex.score - baseApdex.score).toFixed(2)) : null;
 
@@ -281,6 +291,12 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
   }).length;
   const totalErrors = run.httpErrors.reduce((acc, g) => acc + g.count, 0);
 
+  const baseColors = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
+  const shortCode = (r: PerformanceTestRun) => {
+    const m = r.name.match(/#([^\s]+)$/);
+    return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
+  };
+
   // Build Charts
   const chartLoad = buildSvgLineChart({
     id: 'chart-load',
@@ -291,16 +307,14 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
     lines: [
       { label: 'Active VUs', color: '#6366F1', values: visibleSeries.map((p) => p.vus) },
       { label: 'Throughput (req/s)', color: '#06B6D4', values: visibleSeries.map((p) => p.throughput) },
-      ...(baselineRun && baselineRun.timeSeries.length > 0
-        ? [
-            {
-              label: 'Baseline Throughput',
-              color: '#94A3B8',
-              dashed: true,
-              values: baselineRun.timeSeries.slice(0, visibleSeries.length).map((p) => p.throughput),
-            },
-          ]
-        : []),
+      ...effectiveBaselines
+        .filter((b) => b.timeSeries.length > 0)
+        .map((b, idx) => ({
+          label: `${shortCode(b)} Throughput`,
+          color: baseColors[idx % baseColors.length],
+          dashed: true,
+          values: b.timeSeries.slice(0, visibleSeries.length).map((p) => p.throughput),
+        })),
     ],
   });
 
@@ -315,16 +329,14 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       { label: 'P95 (ms)', color: '#F59E0B', values: visibleSeries.map((p) => p.p95) },
       { label: 'P90 (ms)', color: '#06B6D4', values: visibleSeries.map((p) => p.p90) },
       { label: 'Avg (ms)', color: '#10B981', values: visibleSeries.map((p) => p.avg) },
-      ...(baselineRun && baselineRun.timeSeries.length > 0
-        ? [
-            {
-              label: 'Baseline P95',
-              color: '#A5B4FC',
-              dashed: true,
-              values: baselineRun.timeSeries.slice(0, visibleSeries.length).map((p) => p.p95),
-            },
-          ]
-        : []),
+      ...effectiveBaselines
+        .filter((b) => b.timeSeries.length > 0)
+        .map((b, idx) => ({
+          label: `${shortCode(b)} P95`,
+          color: baseColors[idx % baseColors.length],
+          dashed: true,
+          values: b.timeSeries.slice(0, visibleSeries.length).map((p) => p.p95),
+        })),
     ],
   });
 
@@ -439,9 +451,10 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
           .join('')
       : '<tr><td colspan="4" class="muted" style="text-align:center;padding:18px;">No HTTP errors recorded in this scope.</td></tr>';
 
+  const detailSource = rawErrorDetails ?? run.errorDetails ?? [];
   const errDetailRowsHtml =
-    run.errorDetails && run.errorDetails.length > 0
-      ? run.errorDetails
+    detailSource.length > 0
+      ? detailSource
           .map(
             (d) => `
         <tr data-search="${esc(`${d.endpoint} ${d.scenario} ${d.responseCode} ${d.responseMessage} ${d.failureMessage} ${d.url}`).toLowerCase()}">
