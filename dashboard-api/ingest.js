@@ -77,8 +77,16 @@ function buildColumnLookup(headerCols, mapping) {
  * @param {string} opts.dbPath
  * @param {object} [opts.config={}]
  */
-export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, config = {} }) {
+export async function registerCsvFiles({
+  files,
+  toolType = 'jmeter',
+  dbPath,
+  config = {},
+  labelFilterParam = '',
+  replaceExisting = false,
+}) {
   const started = Date.now();
+  const labelPrefix = String(labelFilterParam || '').trim();
   if (!Array.isArray(files) || files.length === 0) {
     throw new Error('No CSV files provided for registration.');
   }
@@ -130,7 +138,11 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
 
   const instance = await DuckDBInstance.create(dbPath);
   const conn = await instance.connect();
+  let transactionOpen = false;
   try {
+    await conn.run('BEGIN TRANSACTION');
+    transactionOpen = true;
+
     // 2. Ensure canonical performance_history table exists
     await conn.run(`
       CREATE TABLE IF NOT EXISTS performance_history (
@@ -168,10 +180,35 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
       conn,
       `SELECT COUNT(*) AS cnt FROM performance_history WHERE CAST(run_id AS VARCHAR) = ${sqlStr(runId)}`
     );
-    if (dupRows.length > 0 && toNum(dupRows[0].cnt, 0) > 0) {
+    const existingRunCount = dupRows.length > 0 ? toNum(dupRows[0].cnt, 0) : 0;
+    if (existingRunCount > 0 && !replaceExisting) {
       throw new Error(
         `Run ID '${runId}' already exists in performance_history. Delete the existing run in Settings → Manage Runs or use a new BuildId.`
       );
+    }
+    if (existingRunCount > 0) {
+      const existingTables = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+      const tablesToReplace = [
+        'performance_history',
+        'performance_history_jmeter',
+        'performance_history_neoload',
+        'agg_run_summary',
+        'agg_timeseries',
+        'agg_app_summary',
+        'agg_scenario_summary',
+        'agg_endpoint_summary',
+        'agg_error_details',
+      ];
+      for (const table of tablesToReplace) {
+        if (existingTables.includes(table)) {
+          await conn.run(`DELETE FROM ${qIdent(table)} WHERE CAST(run_id AS VARCHAR) = ${sqlStr(runId)}`);
+        }
+      }
+      if (existingTables.includes('ai_summaries')) {
+        await conn.run(
+          `DELETE FROM ai_summaries WHERE run_id = ${sqlStr(runId)} OR run_id LIKE ${sqlStr(`%-${runId}`)} OR baseline_run_id = ${sqlStr(runId)} OR baseline_run_id LIKE ${sqlStr(`%-${runId}`)}`
+        );
+      }
     }
 
     // 4. Auto-increment sequence_num
@@ -179,6 +216,7 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
     const sequenceNum = (seqRows.length > 0 ? toNum(seqRows[0].max_seq, 0) : 0) + 1;
 
     // 5. Ingest each CSV natively via DuckDB read_csv_auto
+    let filteredSamples = 0;
     for (const pf of parsedFiles) {
       const normalizedPath = pf.filePath.replace(/\\/g, '/');
       const csvReadExpr = `read_csv_auto(${sqlStr(normalizedPath)}, header=true, all_varchar=true, ignore_errors=true, null_padding=true)`;
@@ -204,6 +242,17 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
       const latCol = colOf('Latency');
       const idleCol = colOf('IdleTime');
       const connCol = colOf('Connect');
+
+      if (labelPrefix && !labelCol) {
+        throw new Error(`Cannot apply labelFilterParam '${labelPrefix}': CSV '${pf.basename}' has no label column.`);
+      }
+      const labelFilterSql = labelPrefix
+        ? ` WHERE starts_with(CAST(${qIdent(labelCol)} AS VARCHAR), ${sqlStr(labelPrefix)})`
+        : '';
+      const matchingRows = await queryAll(conn, `SELECT COUNT(*) AS cnt FROM ${csvReadExpr}${labelFilterSql}`);
+      const matchingCount = matchingRows.length > 0 ? toNum(matchingRows[0].cnt, 0) : 0;
+      filteredSamples += matchingCount;
+      if (matchingCount === 0) continue;
 
       // Timestamp SQL expression: supports epoch ms (>1e11), epoch s, or ISO/standard datetime strings
       const tsExpr = tsCol
@@ -278,8 +327,15 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
           CURRENT_TIMESTAMP AS upload_time,
           ${tgExpr} AS thread_group,
           ${userIdxExpr} AS user_index
-        FROM ${csvReadExpr}
+        FROM ${csvReadExpr}${labelFilterSql}
       `);
+    }
+    if (filteredSamples === 0) {
+      throw new Error(
+        labelPrefix
+          ? `No CSV rows have labels starting with '${labelPrefix}'. Existing run '${runId}' was not replaced.`
+          : `No CSV rows were found for run '${runId}'.`
+      );
     }
 
     // 6. Build the 6 pre-aggregated summary tables (matching dashboard-api fast-path schema)
@@ -425,8 +481,6 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
       GROUP BY 2, 3, 4, 5, 6, 7, 8
     `);
 
-    await conn.run('CHECKPOINT;');
-
     const summaryRows = await queryAll(
       conn,
       `SELECT total_samples, peak_vus, p95_rt FROM agg_run_summary WHERE run_id = '${ridEsc}' LIMIT 1`
@@ -435,6 +489,9 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
     const peakVUs = summaryRows.length > 0 ? toNum(summaryRows[0].peak_vus, 0) : 0;
     const p95Rt = summaryRows.length > 0 ? toNum(summaryRows[0].p95_rt, 0) : 0;
 
+    await conn.run('COMMIT');
+    transactionOpen = false;
+    await conn.run('CHECKPOINT;');
     return {
       ok: true,
       runId,
@@ -448,6 +505,12 @@ export async function registerCsvFiles({ files, toolType = 'jmeter', dbPath, con
       p95Rt,
       elapsedMs: Date.now() - started,
     };
+  } catch (error) {
+    if (transactionOpen) {
+      await conn.run('ROLLBACK');
+      transactionOpen = false;
+    }
+    throw error;
   } finally {
     conn.closeSync();
     instance.closeSync();

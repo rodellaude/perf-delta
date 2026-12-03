@@ -24,7 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import multer from 'multer';
-import { registerCsvFiles } from './ingest.js';
+import { parseCsvFilename, registerCsvFiles } from './ingest.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,10 +83,14 @@ function loadConfig() {
   const excludedLabels = Array.isArray(cfg.label_exclusions)
     ? cfg.label_exclusions.map(String)
     : [];
+  const includedLabels = Array.isArray(cfg.label_inclusions)
+    ? cfg.label_inclusions.map((s) => String(s).trim()).filter(Boolean)
+    : [];
 
   return {
     dbPath,
     excludedLabels,
+    includedLabels,
     sla: {
       showOverallStatus,
       rtEnabled,
@@ -180,6 +184,39 @@ function isExcludedLabel(label, exclSet) {
   if (exclSet.has(s)) return true;
   const lower = s.toLowerCase();
   return HARDCODED_EXCLUDED_SUBSTRINGS.some((sub) => lower.includes(sub));
+}
+
+/**
+ * Builds a DuckDB SQL `AND (...)` clause for `label_inclusions`.
+ * - Entries wrapped in `/pattern/` (optional `i` flag) match via `REGEXP_MATCHES`.
+ * - Plain entries match case-insensitively by starts-with prefix (which also matches exact names).
+ */
+function buildInclusionSqlClause(includedLabels) {
+  if (!Array.isArray(includedLabels) || includedLabels.length === 0) return '';
+  const parts = [];
+  for (const raw of includedLabels) {
+    const rule = String(raw || '').trim();
+    if (!rule) continue;
+    const rxMatch = rule.match(/^\/(.+)\/([a-z]*)$/i);
+    if (rxMatch) {
+      const pattern = rxMatch[1].replace(/'/g, "''");
+      const caseInsensitive = rxMatch[2].toLowerCase().includes('i');
+      parts.push(
+        caseInsensitive
+          ? `REGEXP_MATCHES(LOWER(TRIM(CAST(label AS VARCHAR))), LOWER('${pattern}'))`
+          : `REGEXP_MATCHES(TRIM(CAST(label AS VARCHAR)), '${pattern}')`
+      );
+    } else {
+      const escaped = rule
+        .toLowerCase()
+        .replace(/'/g, "''")
+        .replace(/\\/g, '\\\\')
+        .replace(/%/g, '\\%')
+        .replace(/_/g, '\\_');
+      parts.push(`LOWER(TRIM(CAST(label AS VARCHAR))) LIKE '${escaped}%' ESCAPE '\\'`);
+    }
+  }
+  return parts.length > 0 ? ` AND (${parts.join(' OR ')})` : '';
 }
 
 const AGG_TABLES = [
@@ -483,7 +520,7 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
 }
 
 async function fetchRunsFromDuckDB() {
-  const { dbPath, excludedLabels, sla } = loadConfig();
+  const { dbPath, excludedLabels, includedLabels, sla } = loadConfig();
   if (!DuckDBInstance || !fs.existsSync(dbPath)) {
     return null;
   }
@@ -495,8 +532,10 @@ async function fetchRunsFromDuckDB() {
     const tableRows = await queryAll(conn, 'SHOW TABLES');
     const availableTables = tableRows.map((r) => String(r.name));
 
-    // Fast-path: use pre-aggregated tables created during registration
-    if (AGG_TABLES.every((t) => availableTables.includes(t))) {
+    // Fast-path: use pre-aggregated tables when no global label inclusions are active.
+    // When `label_inclusions` is set, run exact SQL filtering on `performance_history` so
+    // KPIs, P95, TPS, Apdex, time-series, apps, scenarios, and errors reflect only included labels.
+    if (includedLabels.length === 0 && AGG_TABLES.every((t) => availableTables.includes(t))) {
       const aggPayload = await fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla);
       if (aggPayload && aggPayload.runs.length > 0) {
         return aggPayload;
@@ -508,9 +547,10 @@ async function fetchRunsFromDuckDB() {
     const hardcodedSql = HARDCODED_EXCLUDED_SUBSTRINGS
       .map((s) => ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`)
       .join('');
+    const inclSql = buildInclusionSqlClause(includedLabels);
     const exclSql = (excludedLabels.length > 0
       ? ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`
-      : '') + hardcodedSql;
+      : '') + hardcodedSql + inclSql;
 
     const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
     const thresholdExpr = buildSqlThresholdExpr(sla);
@@ -1160,6 +1200,86 @@ const csvUpload = multer({
   limits: { fileSize: 500 * 1024 * 1024, files: 30 },
 });
 
+app.post('/api/runs/inspect-path', requireAdmin, async (req, res) => {
+  try {
+    const rawTarget = String(req.body?.targetPath || req.body?.folderPath || '').trim().replace(/^"|"$/g, '');
+    if (!rawTarget) {
+      return res.status(400).json({ ok: false, error: 'Please enter a folder or .csv file path to preview.' });
+    }
+    if (!fs.existsSync(rawTarget)) {
+      return res.status(400).json({ ok: false, error: `Path not found on server: ${rawTarget}` });
+    }
+
+    const stat = fs.statSync(rawTarget);
+    let candidatePaths = [];
+    if (stat.isFile()) {
+      if (!/\.csv$/i.test(rawTarget)) {
+        return res.status(400).json({ ok: false, error: `Selected file is not a .csv file: ${path.basename(rawTarget)}` });
+      }
+      candidatePaths = [rawTarget];
+    } else if (stat.isDirectory()) {
+      const csvNames = fs.readdirSync(rawTarget).filter((n) => /\.csv$/i.test(n)).sort();
+      if (csvNames.length === 0) {
+        return res.status(400).json({ ok: false, error: `No .csv files found in folder: ${rawTarget}` });
+      }
+      candidatePaths = csvNames.map((n) => path.join(rawTarget, n));
+    } else {
+      return res.status(400).json({ ok: false, error: `Unsupported path type: ${rawTarget}` });
+    }
+
+    const files = candidatePaths.map((fullPath) => {
+      const name = path.basename(fullPath);
+      const sizeBytes = fs.statSync(fullPath).size;
+      try {
+        const parsed = parseCsvFilename(name);
+        return { name, sizeBytes, parsed, error: null };
+      } catch (err) {
+        return { name, sizeBytes, parsed: null, error: err?.message || 'Invalid CSV filename.' };
+      }
+    });
+
+    const uniqueRunIds = [...new Set(files.filter((f) => f.parsed).map((f) => f.parsed.run_id))];
+    const uniqueApps = [...new Set(files.filter((f) => f.parsed).map((f) => f.parsed.app_name))];
+    let existingRunInVault = false;
+
+    const { dbPath } = loadConfig();
+    if (uniqueRunIds.length === 1 && DuckDBInstance && fs.existsSync(dbPath)) {
+      let inst = null;
+      let conn = null;
+      try {
+        inst = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+        conn = await inst.connect();
+        const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+        const ridEsc = uniqueRunIds[0].replace(/'/g, "''");
+        if (tbls.includes('agg_run_summary')) {
+          const rows = await queryAll(conn, `SELECT COUNT(*) AS cnt FROM agg_run_summary WHERE CAST(run_id AS VARCHAR) = '${ridEsc}'`);
+          existingRunInVault = rows.length > 0 && toNum(rows[0].cnt, 0) > 0;
+        } else if (tbls.includes('performance_history')) {
+          const rows = await queryAll(conn, `SELECT COUNT(*) AS cnt FROM performance_history WHERE CAST(run_id AS VARCHAR) = '${ridEsc}'`);
+          existingRunInVault = rows.length > 0 && toNum(rows[0].cnt, 0) > 0;
+        }
+      } catch {
+        existingRunInVault = false;
+      } finally {
+        if (conn) conn.closeSync();
+        if (inst) inst.closeSync();
+      }
+    }
+
+    return res.json({
+      ok: true,
+      resolvedPath: rawTarget,
+      isFile: stat.isFile(),
+      files,
+      uniqueRunIds,
+      uniqueApps,
+      existingRunInVault,
+    });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err?.message || 'Failed to inspect path.' });
+  }
+});
+
 app.post('/api/runs/register', requireAdmin, (req, res) => {
   const isMultipart = /multipart\/form-data/i.test(String(req.headers['content-type'] || ''));
   const handleRegister = async (uploadedFiles) => {
@@ -1169,6 +1289,10 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
       const config = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
       const { dbPath } = loadConfig();
       const toolType = String(req.body?.toolType || 'jmeter').trim().toLowerCase() === 'neoload' ? 'neoload' : 'jmeter';
+      const replaceExisting =
+        req.body?.replaceExisting === true ||
+        String(req.body?.replaceExisting || '').trim().toLowerCase() === 'true';
+      const labelFilterParam = String(req.body?.labelFilterParam || '').trim();
 
       let filesToIngest = [];
       if (uploadedFiles && uploadedFiles.length > 0) {
@@ -1177,24 +1301,43 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
           originalName: f.originalname,
         }));
       } else if (req.body?.folderPath) {
-        const folder = String(req.body.folderPath).trim().replace(/^"|"$/g, '');
-        if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
-          return res.status(400).json({ ok: false, error: `Folder not found: ${folder}` });
+        const target = String(req.body.folderPath).trim().replace(/^"|"$/g, '');
+        if (!fs.existsSync(target)) {
+          return res.status(400).json({ ok: false, error: `Path not found: ${target}` });
         }
-        const csvs = fs.readdirSync(folder).filter((n) => /\.csv$/i.test(n)).sort();
-        if (csvs.length === 0) {
-          return res.status(400).json({ ok: false, error: `No .csv files found in: ${folder}` });
+        const stat = fs.statSync(target);
+        if (stat.isFile()) {
+          if (!/\.csv$/i.test(target)) {
+            return res.status(400).json({ ok: false, error: `File must be a .csv file: ${path.basename(target)}` });
+          }
+          filesToIngest = [{ filePath: target, originalName: path.basename(target) }];
+        } else if (stat.isDirectory()) {
+          const csvs = fs.readdirSync(target).filter((n) => /\.csv$/i.test(n)).sort();
+          if (csvs.length === 0) {
+            return res.status(400).json({ ok: false, error: `No .csv files found in: ${target}` });
+          }
+          filesToIngest = csvs.map((name) => ({
+            filePath: path.join(target, name),
+            originalName: name,
+          }));
+        } else {
+          return res.status(400).json({ ok: false, error: `Invalid folder or CSV file path: ${target}` });
         }
-        filesToIngest = csvs.map((name) => ({
-          filePath: path.join(folder, name),
-          originalName: name,
-        }));
       } else {
-        return res.status(400).json({ ok: false, error: 'Upload at least one .csv file or specify a folderPath.' });
+        return res.status(400).json({ ok: false, error: 'Upload at least one .csv file or specify a folder/file path.' });
       }
 
-      const result = await registerCsvFiles({ files: filesToIngest, toolType, dbPath, config });
-      console.log(`[dashboard-api] Admin '${req.adminUser}' registered run #${result.runId} (${result.totalSamples} samples in ${result.elapsedMs}ms)`);
+      const result = await registerCsvFiles({
+        files: filesToIngest,
+        toolType,
+        dbPath,
+        config,
+        labelFilterParam,
+        replaceExisting,
+      });
+      console.log(
+        `[dashboard-api] Admin '${req.adminUser}' registered run #${result.runId} (${result.totalSamples} samples in ${result.elapsedMs}ms${replaceExisting ? ', replaced' : ''})`
+      );
       return res.json(result);
     } catch (err) {
       return res.status(400).json({ ok: false, error: err?.message || 'Registration failed.' });
@@ -1296,7 +1439,7 @@ function buildSqlFilterClause(colExpr, values, mode) {
 }
 
 app.get('/api/runs/:runId/timeseries', async (req, res) => {
-  const { dbPath, excludedLabels } = loadConfig();
+  const { dbPath, excludedLabels, includedLabels } = loadConfig();
   if (!DuckDBInstance || !fs.existsSync(dbPath)) {
     return res.json({ timeSeries: [] });
   }
@@ -1329,6 +1472,7 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
     if (excludedLabels.length > 0) {
       where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
     }
+    where += buildInclusionSqlClause(includedLabels);
     where += buildSqlFilterClause('CAST(app_name AS VARCHAR)', appValues, appMode);
     where += buildSqlFilterClause(scenExpr, scenValues, scenMode);
     where += buildSqlFilterClause('CAST(label AS VARCHAR)', epValues, epMode);
@@ -1531,36 +1675,54 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
       });
     }
 
+    const fmtPromptMs = (val) => {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return String(val ?? 0);
+      return Math.abs(n) >= 100 ? Math.round(n).toLocaleString('en-US') : String(Number(n.toFixed(1)));
+    };
+
     const body = req.body || {};
     const vars = {
       app_names: String(body.appNames || body.runName || 'Application'),
       env: String(body.env || 'Test'),
       test_type: String(body.testType || 'Performance Test'),
       run_date: String(body.runDate || new Date().toISOString().slice(0, 10)),
-      vu_actual: String(body.peakVUs ?? 0),
-      duration_desc: String(body.durationDesc || `${body.durationMinutes || 0} min`),
+      vu_actual: Number.isFinite(Number(body.peakVUs)) ? Number(body.peakVUs).toLocaleString('en-US') : String(body.peakVUs ?? 0),
+      duration_minutes: String(body.durationMinutes ?? 0),
+      duration_desc: String(body.durationDesc || `${body.durationMinutes || 0} minutes`),
+      total_requests: Number.isFinite(Number(body.totalRequests))
+        ? Number(body.totalRequests).toLocaleString('en-US')
+        : String(body.totalRequests ?? 0),
       ramp_up: String(body.rampUp || ''),
       steady_state: String(body.steadyState || ''),
       ramp_down: String(body.rampDown || ''),
-      throughput: String(body.avgThroughputRps ?? 0),
-      error_rate: String(body.errorRatePct ?? 0),
-      latency: String(body.p95ResponseTimeMs ?? 0),
-      current_rt: String(body.p95ResponseTimeMs ?? 0),
+      throughput: Number.isFinite(Number(body.avgThroughputRps))
+        ? Number(body.avgThroughputRps).toFixed(2)
+        : String(body.avgThroughputRps ?? 0),
+      error_rate: Number.isFinite(Number(body.errorRatePct))
+        ? Number(body.errorRatePct).toFixed(2)
+        : String(body.errorRatePct ?? 0),
+      latency: fmtPromptMs(body.p95ResponseTimeMs ?? 0),
+      current_rt: fmtPromptMs(body.p95ResponseTimeMs ?? 0),
       rt_metric: String(body.rtMetric || 'P95'),
+      apdex_score: Number.isFinite(Number(body.apdexScore)) ? Number(body.apdexScore).toFixed(2) : 'N/A',
+      apdex_rating: String(body.apdexRating || 'N/A'),
       baseline_run_id: String(body.baselineRunId || 'N/A'),
       baseline_comp: String(
         body.baselineComp ||
           (body.baselineName
-            ? `vs ${body.baselineName} (${body.baselineP95Ms} ms)`
+            ? `vs ${body.baselineName} (${fmtPromptMs(body.baselineP95Ms)} ms)`
             : 'standalone single-run, no baseline')
       ),
       overall_status: String(body.overallStatus || 'INFO'),
       breach_cnt: String(body.breachCount ?? 0),
       worst_label: String(body.slowestEndpoint?.name || 'N/A'),
-      worst_rt: String(body.slowestEndpoint?.p95 ?? 0),
-      worst_sla: String(body.slowestEndpoint?.sla ?? 3000),
+      worst_rt: fmtPromptMs(body.slowestEndpoint?.p95 ?? 0),
+      worst_sla: fmtPromptMs(body.slowestEndpoint?.sla ?? 3000),
       flow_theme: String(body.flowTheme || body.scopeLabel || 'Full Run'),
       journey_breakdown: String(body.journeyBreakdown || body.scenarioSummary || 'No scenario breakdown available.'),
+      sla_breaches_breakdown: String(body.slaBreachesBreakdown || '0 SLA breaches.'),
+      transaction_highlights: String(body.transactionHighlights || 'No transaction highlights available.'),
       error_breakdown: String(body.errorBreakdown || body.errorSummary || '0 errors recorded.'),
     };
 
@@ -1700,14 +1862,39 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
     }
     flushPara();
 
-    const nextSteps = stepsPart
+    const rawNextSteps = stepsPart
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter((l) => /^([-*•]|\d+[.)])\s+/.test(l))
       .map((l) => l.replace(/^([-*•]|\d+[.)])\s+/, '').trim())
       .slice(0, 4);
 
-    const finalParagraphs = paragraphs.length > 0 ? paragraphs : [narrativePart];
+    // Post-sanitize AI output: strip "(None present in the data)" placeholders, drop orphan empty
+    // category headings, and convert accidental gerund fragments in Next Steps to imperatives.
+    const isNonePlaceholder = (s) =>
+      /^(?:\s*[-*•]\s*)?[*_(\[]*(?:none(?:\s+(?:present|recorded|observed|detected|found)[^)\]*]*)?|n\/a|no\s+(?:improved|stable|broadly\s+stable|regressed|regressions|unmatched)(?:\s+user)?\s+(?:journeys?|transactions?|items?)[^)\]*]*)[*_)\].:\s]*$/i.test(
+        String(s || '').trim()
+      );
+    const isPureCategoryHeading = (s) =>
+      /^-\s+(?:\*\*[^*]+:\*\*|\*\*[^*]+\*\*:|[^:]{2,50}:)\s*$/.test(String(s || '').trim());
+
+    const nonEmptyParas = paragraphs.filter((p) => !isNonePlaceholder(p));
+    const cleanedParas = nonEmptyParas.filter((p, idx) => {
+      if (!isPureCategoryHeading(p)) return true;
+      const next = nonEmptyParas[idx + 1] || '';
+      return /^\s{2,}[-*•]\s+/.test(next);
+    });
+
+    const nextSteps = rawNextSteps.map((step) =>
+      step
+        .replace(/^Re-running\b/i, 'Re-run')
+        .replace(/^Investigating\b/i, 'Investigate')
+        .replace(/^Optimising\b/i, 'Optimise')
+        .replace(/^Resolving\b/i, 'Resolve')
+        .replace(/^Reviewing\b/i, 'Review')
+    );
+
+    const finalParagraphs = cleanedParas.length > 0 ? cleanedParas : [narrativePart];
     const providerName = useGemini ? 'Gemini' : 'Amplify';
     const updatedAt = new Date().toISOString();
 
@@ -1859,6 +2046,7 @@ function buildSettingsPayload() {
       amplifyTokenMasked: maskSecret(amplifyToken),
     },
     exclusions: {
+      inclusions: Array.isArray(cfg.label_inclusions) ? cfg.label_inclusions.map(String) : [],
       labels: Array.isArray(cfg.label_exclusions) ? cfg.label_exclusions.map(String) : [],
       hardcoded: ['bzm - Parallel Controller'],
     },
@@ -1945,8 +2133,13 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       }
     }
 
-    if (body.exclusions && Array.isArray(body.exclusions.labels)) {
-      cfg.label_exclusions = [...new Set(body.exclusions.labels.map((s) => String(s).trim()).filter(Boolean))];
+    if (body.exclusions) {
+      if (Array.isArray(body.exclusions.inclusions)) {
+        cfg.label_inclusions = [...new Set(body.exclusions.inclusions.map((s) => String(s).trim()).filter(Boolean))];
+      }
+      if (Array.isArray(body.exclusions.labels)) {
+        cfg.label_exclusions = [...new Set(body.exclusions.labels.map((s) => String(s).trim()).filter(Boolean))];
+      }
     }
 
     atomicWriteYaml(

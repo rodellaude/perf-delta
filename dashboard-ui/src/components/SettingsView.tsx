@@ -61,6 +61,7 @@ interface SettingsPayload {
     amplifyTokenMasked: string;
   };
   exclusions: {
+    inclusions?: string[];
     labels: string[];
     hardcoded: string[];
   };
@@ -84,6 +85,7 @@ interface SettingsPayload {
 interface SettingsViewProps {
   vaultRuns: PerformanceTestRun[];
   onSettingsSaved: () => Promise<void> | void;
+  onOpenRegisterView?: () => void;
 }
 
 type SettingsSubTab = 'sla' | 'ai' | 'exclusions' | 'runs' | 'general';
@@ -103,7 +105,11 @@ const COMMON_TIMEZONES = [
 const GEMINI_DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const AMPLIFY_DEFAULT_URL = 'https://amplify.planittesting.com/external/api/completion';
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSettingsSaved }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  vaultRuns,
+  onSettingsSaved,
+  onOpenRegisterView,
+}) => {
   const [subTab, setSubTab] = useState<SettingsSubTab>('sla');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -127,7 +133,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSetting
     latencyMs?: number;
   } | null>(null);
 
-  // New exclusion / override inputs
+  // New inclusion / exclusion / override inputs
+  const [newInclusion, setNewInclusion] = useState('');
   const [newExclusion, setNewExclusion] = useState('');
   const [newOvLabel, setNewOvLabel] = useState('');
   const [newOvThreshold, setNewOvThreshold] = useState('2000');
@@ -396,6 +403,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSetting
     setNewOvThreshold('2000');
   };
 
+  const handleAddInclusion = () => {
+    if (!draft || !newInclusion.trim()) return;
+    const val = newInclusion.trim();
+    const cur = draft.exclusions.inclusions || [];
+    if (cur.includes(val)) {
+      setNewInclusion('');
+      return;
+    }
+    setDraft({
+      ...draft,
+      exclusions: {
+        ...draft.exclusions,
+        inclusions: [...cur, val],
+      },
+    });
+    setNewInclusion('');
+  };
+
   const handleAddExclusion = () => {
     if (!draft || !newExclusion.trim()) return;
     const val = newExclusion.trim();
@@ -433,7 +458,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSetting
   const tabs: { id: SettingsSubTab; label: string; icon: React.ReactNode }[] = [
     { id: 'sla', label: 'SLA Thresholds', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
     { id: 'ai', label: 'AI Executive Summary', icon: <Sparkles className="h-3.5 w-3.5" /> },
-    { id: 'exclusions', label: 'Label Exclusions', icon: <FilterX className="h-3.5 w-3.5" /> },
+    { id: 'exclusions', label: 'Label Filters', icon: <FilterX className="h-3.5 w-3.5" /> },
     { id: 'runs', label: `Manage Runs (${vaultRuns.length})`, icon: <Database className="h-3.5 w-3.5" /> },
     { id: 'general', label: 'General & Paths', icon: <FolderCog className="h-3.5 w-3.5" /> },
   ];
@@ -1183,17 +1208,84 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSetting
         </div>
       )}
 
-      {/* TAB 3: LABEL EXCLUSIONS */}
+      {/* TAB 3: LABEL FILTERS (INCLUSIONS + EXCLUSIONS) */}
       {subTab === 'exclusions' && (
-        <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-4">
-          <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
-              Global Label Exclusions
-            </h3>
-            <p className="text-[11px] text-[#9CA3AF]">
-              Transactions matching these exact labels are hidden from KPIs, tables, and charts.
-            </p>
+        <div className="space-y-4">
+          {/* Global Label Inclusions (Allowlist) */}
+          <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-4">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                Global Label Inclusions (Allowlist — Optional)
+              </h3>
+              <p className="text-[11px] text-[#9CA3AF]">
+                When empty, all labels are included. When 1 or more rules are set, <strong>only</strong> matching labels are included across KPIs, charts, tables, and Trends. Supports starts-with prefixes (e.g. <code className="text-[#22D3EE]">UJ</code>, <code className="text-[#22D3EE]">UJ1_</code>), exact names, or regex (<code className="text-[#22D3EE]">/^UJ\d+_/i</code>).
+              </p>
+            </div>
+
+            <div className="flex gap-2 max-w-lg">
+              <input
+                type="text"
+                value={newInclusion}
+                onChange={(e) => setNewInclusion(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddInclusion()}
+                placeholder="Add prefix, exact label, or /regex/ (e.g. UJ or /^UJ\\d+_/i)"
+                className="flex-1 rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddInclusion}
+                disabled={!newInclusion.trim()}
+                className="inline-flex items-center gap-1 rounded-md bg-[#06B6D4]/20 px-3 py-1.5 text-xs font-medium text-[#22D3EE] hover:bg-[#06B6D4]/30 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {(draft.exclusions.inclusions || []).length === 0 ? (
+                <span className="text-[11px] italic text-[#6B7280]">
+                  No inclusion rules active — all non-excluded labels are shown.
+                </span>
+              ) : (
+                (draft.exclusions.inclusions || []).map((lbl) => (
+                  <span
+                    key={lbl}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-2.5 py-1 text-xs font-medium text-[#22D3EE]"
+                  >
+                    <span>{lbl}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          exclusions: {
+                            ...draft.exclusions,
+                            inclusions: (draft.exclusions.inclusions || []).filter((x) => x !== lbl),
+                          },
+                        })
+                      }
+                      className="text-[#22D3EE]/70 hover:text-[#EF4444]"
+                      title="Remove inclusion rule"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
           </div>
+
+          {/* Global Label Exclusions (Blocklist) */}
+          <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-4">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                Global Label Exclusions (Blocklist)
+              </h3>
+              <p className="text-[11px] text-[#9CA3AF]">
+                Transactions matching these exact labels are always hidden from KPIs, tables, and charts (applied even if matched by an inclusion rule).
+              </p>
+            </div>
 
           <div className="flex gap-2 max-w-lg">
             <input
@@ -1257,6 +1349,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSetting
               ))}
             </div>
           </div>
+          </div>
         </div>
       )}
 
@@ -1279,6 +1372,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ vaultRuns, onSetting
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {onOpenRegisterView && (
+                  <button
+                    type="button"
+                    onClick={onOpenRegisterView}
+                    className="rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2.5 py-1 text-[11px] font-medium text-[#22D3EE] hover:bg-[#06B6D4]/25"
+                  >
+                    Open Full Register Page →
+                  </button>
+                )}
                 <div className="inline-flex rounded border border-[#1F2937] bg-[#0B0F19] p-0.5 text-[11px]">
                   <button
                     type="button"

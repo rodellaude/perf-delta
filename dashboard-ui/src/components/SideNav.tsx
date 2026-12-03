@@ -19,6 +19,7 @@ import {
   Settings,
   Table2,
   TrendingUp,
+  UploadCloud,
 } from 'lucide-react';
 
 export type DashboardTab =
@@ -30,6 +31,7 @@ export type DashboardTab =
   | 'trends'
   | 'errors'
   | 'glossary'
+  | 'register'
   | 'database'
   | 'settings';
 
@@ -167,6 +169,18 @@ export const SideNav: React.FC<SideNavProps> = ({
           <>
             <button
               type="button"
+              onClick={() => onSelectTab('register')}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'register'
+                  ? 'bg-[#06B6D4]/15 text-[#22D3EE] border border-[#06B6D4]/40'
+                  : 'text-[#9CA3AF] hover:bg-[#1F2937] hover:text-[#F9FAFB]'
+              }`}
+            >
+              <UploadCloud className="h-4 w-4 shrink-0" />
+              <span>Register Run</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onSelectTab('database')}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 activeTab === 'database'
@@ -242,6 +256,19 @@ export const SideNav: React.FC<SideNavProps> = ({
           <div className="space-y-1 border-t border-[#1F2937] px-2 pt-2">
             {isAdmin && (
               <>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('register')}
+                  title={collapsed ? 'Register Run' : undefined}
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
+                    activeTab === 'register'
+                      ? 'bg-[#06B6D4]/15 text-[#22D3EE] border border-[#06B6D4]/35'
+                      : 'border border-transparent text-[#9CA3AF] hover:bg-[#1F2937]/60 hover:text-[#F9FAFB]'
+                  }`}
+                >
+                  <UploadCloud className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span className="truncate">Register Run</span>}
+                </button>
                 <button
                   type="button"
                   onClick={() => onSelectTab('database')}

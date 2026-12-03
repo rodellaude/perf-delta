@@ -20,7 +20,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { PerformanceTestRun } from '../types/performance';
-import { computeFallbackApdex, synthesizeExecutiveSummary } from '../utils/executiveSummary';
+import {
+  computeFallbackApdex,
+  fmtExecMs,
+  fmtExecTps,
+  synthesizeExecutiveSummary,
+} from '../utils/executiveSummary';
 
 export interface AiSummaryPayload {
   provider: string;
@@ -116,27 +121,152 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
     }
     setLoadingAi(true);
     try {
-      const baseScenMap = new Map<string, number>();
+      const rtMetric = (run.sla.rtMetric || 'p95').toUpperCase();
+      const rtEnabled = run.sla.rtEnabled !== false;
+      const errEnabled = run.sla.errorEnabled !== false;
+
+      const baseScenMap = new Map<string, { p95: number; errorPct: number }>();
       if (baselineRun?.scenarios) {
         for (const bs of baselineRun.scenarios) {
-          baseScenMap.set(`${bs.appName}|${bs.scenario}`, bs.p95);
-          if (!baseScenMap.has(bs.scenario)) baseScenMap.set(bs.scenario, bs.p95);
+          baseScenMap.set(`${bs.appName}|${bs.scenario}`, { p95: bs.p95, errorPct: bs.errorPct });
+          if (!baseScenMap.has(bs.scenario)) {
+            baseScenMap.set(bs.scenario, { p95: bs.p95, errorPct: bs.errorPct });
+          }
         }
       }
 
-      const journeyBreakdown = (run.scenarios || [])
-        .slice(0, 15)
-        .map((s) => {
-          const baseP95 = baseScenMap.get(`${s.appName}|${s.scenario}`) ?? baseScenMap.get(s.scenario);
-          if (baseP95 && baseP95 > 0) {
-            const pct = ((s.p95 - baseP95) / baseP95) * 100;
-            const status = pct <= -5 ? 'Improved' : pct >= 5 ? 'Regressed' : 'Broadly Stable';
-            const sign = pct > 0 ? '+' : '';
-            return `- ${s.scenario}: P95 ${s.p95} ms vs ${baseP95} ms (${sign}${pct.toFixed(1)}%, ${status}), ${s.throughput} TPS, ${s.errorPct}% err`;
+      const baseEpMap = new Map<string, { p95: number; errorPct: number }>();
+      if (baselineRun?.endpoints) {
+        for (const bep of baselineRun.endpoints) {
+          baseEpMap.set(`${bep.appName || ''}|${bep.scenario || ''}|${bep.endpoint}`, {
+            p95: bep.p95,
+            errorPct: bep.errorPct,
+          });
+          if (!baseEpMap.has(bep.endpoint)) {
+            baseEpMap.set(bep.endpoint, { p95: bep.p95, errorPct: bep.errorPct });
           }
-          return `- ${s.scenario}: P95 ${s.p95} ms, ${s.throughput} TPS, ${s.errorPct}% err`;
-        })
-        .join('\n');
+        }
+      }
+
+      const improvedLines: string[] = [];
+      const stableLines: string[] = [];
+      const regressedOrErrLines: string[] = [];
+      const unmatchedLines: string[] = [];
+
+      for (const s of run.scenarios || []) {
+        const baseSc = baseScenMap.get(`${s.appName}|${s.scenario}`) ?? baseScenMap.get(s.scenario);
+        const errBreached =
+          (errEnabled && s.errorPct > run.sla.errorRatePct) ||
+          (baseSc !== undefined && s.errorPct - baseSc.errorPct >= 0.5);
+        const tpsStr = fmtExecTps(s.throughput, s.samples);
+        const errTag =
+          errEnabled && s.errorPct > run.sla.errorRatePct
+            ? `${s.errorPct.toFixed(2)}% err [ERROR SLA BREACH > ${run.sla.errorRatePct}%]`
+            : `${s.errorPct.toFixed(2)}% err`;
+
+        if (baseSc && baseSc.p95 > 0) {
+          const pct = ((s.p95 - baseSc.p95) / baseSc.p95) * 100;
+          const sign = pct > 0 ? '+' : '';
+          const line = `- ${s.scenario}: P95 ${fmtExecMs(s.p95)} ms vs ${fmtExecMs(baseSc.p95)} ms (${sign}${pct.toFixed(1)}%), ${tpsStr}, ${errTag}`;
+          if (errBreached || pct >= 5) {
+            regressedOrErrLines.push(line);
+          } else if (pct <= -5) {
+            improvedLines.push(line);
+          } else {
+            stableLines.push(line);
+          }
+        } else {
+          const line = `- ${s.scenario}: P95 ${fmtExecMs(s.p95)} ms (no baseline match), ${tpsStr}, ${errTag}`;
+          if (errBreached) {
+            regressedOrErrLines.push(line);
+          } else {
+            unmatchedLines.push(line);
+          }
+        }
+      }
+
+      const journeySections: string[] = [];
+      if (baselineRun) {
+        if (improvedLines.length > 0) {
+          journeySections.push(`IMPROVED JOURNEYS (<= -5% P95, clean errors) [${improvedLines.length}]:\n${improvedLines.join('\n')}`);
+        }
+        if (stableLines.length > 0) {
+          journeySections.push(`BROADLY STABLE JOURNEYS (within +-5% P95, clean errors) [${stableLines.length}]:\n${stableLines.join('\n')}`);
+        }
+        if (regressedOrErrLines.length > 0) {
+          journeySections.push(`REGRESSED OR ERROR-BREACHED JOURNEYS (>= +5% P95 or Error SLA breach) [${regressedOrErrLines.length}]:\n${regressedOrErrLines.join('\n')}`);
+        }
+        if (unmatchedLines.length > 0) {
+          journeySections.push(`UNMATCHED JOURNEYS (no baseline equivalent — do NOT classify as Improved or Broadly Stable) [${unmatchedLines.length}]:\n${unmatchedLines.join('\n')}`);
+        }
+      } else if (unmatchedLines.length > 0 || regressedOrErrLines.length > 0) {
+        journeySections.push(`STANDALONE JOURNEYS:\n${[...regressedOrErrLines, ...unmatchedLines].join('\n')}`);
+      }
+      const journeyBreakdown = journeySections.length > 0 ? journeySections.join('\n\n') : 'No scenario breakdown available.';
+
+      // Full SLA breaches breakdown (latency + error SLA breaches with baseline delta)
+      const slaBreachLines: string[] = [];
+      let breachCount = 0;
+      for (const ep of run.endpoints) {
+        const p95B = ep.rtBreached !== undefined ? ep.rtBreached : rtEnabled && ep.p95 > ep.slaP95Ms;
+        const errB =
+          ep.errorBreached !== undefined
+            ? ep.errorBreached
+            : errEnabled && ep.errorPct > run.sla.errorRatePct;
+        if (!p95B && !errB) continue;
+        breachCount += 1;
+        const baseEp =
+          baseEpMap.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
+          baseEpMap.get(ep.endpoint);
+        const baseDeltaStr =
+          baseEp && baseEp.p95 > 0
+            ? `, ${ep.p95 - baseEp.p95 > 0 ? '+' : ''}${(((ep.p95 - baseEp.p95) / baseEp.p95) * 100).toFixed(1)}% vs baseline ${fmtExecMs(baseEp.p95)} ms`
+            : '';
+        const reasons: string[] = [];
+        if (p95B) reasons.push(`${rtMetric} ${fmtExecMs(ep.p95)} ms > ${ep.slaP95Ms.toLocaleString()} ms SLA${baseDeltaStr}`);
+        if (errB) reasons.push(`Error Rate ${ep.errorPct.toFixed(2)}% > ${run.sla.errorRatePct}% SLA`);
+        slaBreachLines.push(`- ${ep.endpoint} (${ep.scenario || 'General'}): ${reasons.join(' | ')}`);
+      }
+      const slaBreachesBreakdown =
+        slaBreachLines.length > 0 ? slaBreachLines.slice(0, 12).join('\n') : '0 SLA breaches.';
+
+      // Notable transaction-level movers vs baseline (filters out tiny sub-15-sample fast noise)
+      const transactionHighlights = (() => {
+        if (!baselineRun) return 'Standalone run (no baseline transaction deltas).';
+        const txDeltas: { ep: string; scen: string; cur: number; base: number; pct: number; samples: number }[] = [];
+        for (const ep of run.endpoints) {
+          if (ep.samples < 15 && ep.p95 < 500) continue;
+          const baseEp =
+            baseEpMap.get(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`) ??
+            baseEpMap.get(ep.endpoint);
+          if (!baseEp || baseEp.p95 <= 0) continue;
+          const pct = ((ep.p95 - baseEp.p95) / baseEp.p95) * 100;
+          if (Math.abs(pct) >= 10) {
+            txDeltas.push({
+              ep: ep.endpoint,
+              scen: ep.scenario || 'General',
+              cur: ep.p95,
+              base: baseEp.p95,
+              pct,
+              samples: ep.samples,
+            });
+          }
+        }
+        const topReg = [...txDeltas].filter((t) => t.pct >= 10).sort((a, b) => b.pct - a.pct).slice(0, 4);
+        const topImp = [...txDeltas].filter((t) => t.pct <= -10).sort((a, b) => a.pct - b.pct).slice(0, 4);
+        const lines: string[] = [];
+        for (const t of topReg) {
+          lines.push(
+            `- Regressed Tx: ${t.ep} (${t.scen}): P95 ${fmtExecMs(t.cur)} ms vs ${fmtExecMs(t.base)} ms (+${t.pct.toFixed(1)}%, ${t.samples.toLocaleString()} samples)`
+          );
+        }
+        for (const t of topImp) {
+          lines.push(
+            `- Improved Tx: ${t.ep} (${t.scen}): P95 ${fmtExecMs(t.cur)} ms vs ${fmtExecMs(t.base)} ms (${t.pct.toFixed(1)}%, ${t.samples.toLocaleString()} samples)`
+          );
+        }
+        return lines.length > 0 ? lines.join('\n') : 'No transaction P95 shifts >= 10%.';
+      })();
 
       const errorBreakdown =
         run.errorDetails && run.errorDetails.length > 0
@@ -156,17 +286,6 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
 
       const appNames =
         run.apps && run.apps.length > 0 ? run.apps.map((a) => a.appName).join(', ') : run.name;
-      const rtMetric = (run.sla.rtMetric || 'p95').toUpperCase();
-      const rtEnabled = run.sla.rtEnabled !== false;
-      const errEnabled = run.sla.errorEnabled !== false;
-      const breachCount = run.endpoints.filter((ep) => {
-        const p95B = ep.rtBreached !== undefined ? ep.rtBreached : rtEnabled && ep.p95 > ep.slaP95Ms;
-        const errB =
-          ep.errorBreached !== undefined
-            ? ep.errorBreached
-            : errEnabled && ep.errorPct > run.sla.errorRatePct;
-        return p95B || errB;
-      }).length;
       const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z]+-/i, '') : 'N/A';
       const baseDeltaPct =
         baselineRun && baselineRun.summary.p95ResponseTimeMs > 0
@@ -176,7 +295,7 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           : null;
       const baselineComp =
         baselineRun && baseDeltaPct !== null
-          ? `${baseDeltaPct > 0 ? '+' : ''}${baseDeltaPct.toFixed(1)}% vs baseline #${cleanBaseId} at ${baselineRun.summary.p95ResponseTimeMs} ms`
+          ? `${baseDeltaPct > 0 ? '+' : ''}${baseDeltaPct.toFixed(1)}% vs baseline #${cleanBaseId} at ${fmtExecMs(baselineRun.summary.p95ResponseTimeMs)} ms`
           : 'standalone single-run, no baseline';
       const runDate = run.startedAt ? run.startedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
       const flowTheme =
@@ -220,6 +339,8 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           baselineTps: baselineRun?.summary.avgThroughputRps ?? null,
           baselineErrorPct: baselineRun?.summary.errorRatePct ?? null,
           journeyBreakdown,
+          slaBreachesBreakdown,
+          transactionHighlights,
           errorBreakdown,
         }),
       });

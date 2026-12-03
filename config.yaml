@@ -29,50 +29,66 @@ workload_profile:
   steady_state: ""
   ramp_down: ""
 ai_prompt_template: >
-  Write a clear, natural executive summary of this performance test for project stakeholders.
+  Write a sharp, executive-ready performance test summary for project stakeholders and engineering leads.
 
 
-  Writing Style:
+  Writing Style & Formatting Rules:
 
   - Use plain, natural British English (e.g. optimised, prioritised, analysed, behaviour).
 
-  - Write the way an experienced performance engineer speaks to a delivery team: clear, concise, and easy to read.
+  - Write concisely like a senior performance engineer briefing a delivery lead — synthesise insights rather than
+  dumping a raw table.
 
-  - Bold important numbers, journey names, transaction names, and outcomes inline (e.g. **289 virtual users**, **2.31
-  TPS**, **0.03% error rate**, **1,960 ms**).
+  - Bold key numbers, journey names, transaction names, HTTP error codes, and verdicts inline (e.g. **289 virtual
+  users**, **for 90 minutes**, **2.31 TPS**, **0.38% error rate**, **2,205 ms**, **SLA FAIL**).
 
-  - If Ramp-down is "none" or empty, simply do not mention ramp-down at all (never write "without ramp-down").
+  - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **7,871 ms**, **3,000
+  ms**). Never write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
 
-  - Do NOT invent metrics, journeys, or errors not present in the data below.
+  - Write duration naturally (e.g. "for **90 minutes**" or "over a **90-minute** window" — NEVER write "over a 90
+  minutes duration").
+
+  - STRICT RULE: Do NOT invent metrics, baseline deltas, or errors not present below.
+
+  - STRICT RULE: OMIT any empty category heading completely. NEVER write placeholder lines such as "*(None present in
+  the data)*", "None", or "N/A".
 
 
   Test Results:
 
-  Application : {app_names} ({env})
+  Application   : {app_names} ({env})
 
-  Test Type   : {test_type}
+  Test Type     : {test_type}
 
-  Run Date    : {run_date}
+  Run Date      : {run_date}
 
-  Workload    : {vu_actual} virtual users ({duration_desc})
+  Workload      : {vu_actual} virtual users for {duration_minutes} minutes ({total_requests} total requests)
 
-  Throughput  : {throughput} TPS
+  Throughput    : {throughput} TPS
 
-  Error Rate  : {error_rate}%
+  Error Rate    : {error_rate}%
 
-  Latency     : {latency} ms ({baseline_comp})
+  {rt_metric} Latency : {latency} ms ({baseline_comp})
 
-  Status      : {overall_status}
+  Apdex Score   : {apdex_score} ({apdex_rating})
 
-  Breaches    : {breach_cnt} ({rt_metric}) — slowest transaction: {worst_label} at {worst_rt} ms vs {worst_sla} ms
-  target
-
-  Main Flows  : {flow_theme}
+  SLA Verdict   : {overall_status} ({breach_cnt} breached transactions — slowest: {worst_label} at {worst_rt} ms vs
+  {worst_sla} ms target)
 
 
-  User Journey Breakdown vs Baseline (#{baseline_run_id}):
+  Pre-Classified User Journey Breakdown (vs Baseline #{baseline_run_id}):
 
   {journey_breakdown}
+
+
+  SLA Breaches Breakdown:
+
+  {sla_breaches_breakdown}
+
+
+  Notable Transaction-Level Movers (>= 10% shift vs Baseline):
+
+  {transaction_highlights}
 
 
   Error Breakdown:
@@ -80,34 +96,41 @@ ai_prompt_template: >
   {error_breakdown}
 
 
-  Structure (follow this exact layout):
+  Structure (follow this exact layout with NO preamble):
 
-  PARAGRAPH 1: One concise paragraph (2–3 sentences) summarising how the {test_type} on **{run_date}** ran—virtual
-  users, ramp-up and steady-state profile, average throughput, error rate, and how overall **{rt_metric}** latency
-  compared with baseline run **#{baseline_run_id}**.
+  PARAGRAPH 1: One concise paragraph (2–3 sentences) stating how the **{test_type}** test on **{run_date}** ran
+  (**{vu_actual} virtual users** for **{duration_minutes} minutes**, **{throughput} TPS**, **{error_rate}% error
+  rate**), how overall **{rt_metric}** latency (**{latency} ms**) compared with baseline **#{baseline_run_id}**, and the
+  overall **{overall_status}** / breach count.
 
 
-  Followed by a blank line and these structured nested bullets summarising the journey & error findings (use 2-space
-  indented sub-bullets `  - ` for individual journeys under each category heading; omit a category only if empty):
+  Followed by a blank line and ONLY the applicable top-level category bullets below (use 2-space indented `  - `
+  sub-bullets under each heading; COMPLETELY OMIT any heading that has zero items):
 
   - **Improved:**
-    - List each improved user journey vs baseline as a 2-space indented sub-bullet (e.g. `  - **UJ09_WaterQualitySiteDetailsPage:** P95 **1,374 ms** (**-44.7%**)`).
+    - Include ONLY if there are improved journeys in `IMPROVED JOURNEYS` (or a major transaction improvement in `Notable Transaction-Level Movers` worth calling out). Otherwise OMIT `- **Improved:**` completely.
   - **Broadly Stable:**
-    - List each stable user journey vs baseline as a 2-space indented sub-bullet.
-  - **Regressions & Slowest Outlier:**
-    - List any regressed journeys as 2-space indented sub-bullets and include a sub-bullet for the slowest outlier **{worst_label}** at **{worst_rt} ms** ({rt_metric}).
-  - **Error Summary ({error_rate}% Error Rate):** Concisely summarise the failing transactions and root HTTP/connection
-  errors from the Error Breakdown above (or state that **0 errors** occurred if none).
+    - Include ONLY journeys listed under `BROADLY STABLE JOURNEYS` (never place unmatched or error-breaching journeys here). If 4 or more journeys are broadly stable, synthesise them into 1–2 concise sub-bullets (naming count, P95 range, and top-throughput lead journeys) instead of listing every single line.
+  - **Regressions & SLA Breaches:**
+    - List journeys from `REGRESSED OR ERROR-BREACHED JOURNEYS` with their exact P95 delta and/or Error SLA breach, plus sub-bullets for the slowest outlier **{worst_label}** (**{worst_rt} ms** vs **{worst_sla} ms** target, noting its baseline delta if present in SLA Breaches / Transaction Movers) and any other SLA-breaching transactions. (If `UNMATCHED JOURNEYS` exist, mention them briefly in 1 sub-bullet noting no baseline match rather than calling them stable.)
+  - **Error Summary ({error_rate}% Error Rate):** Concisely summarise failing transactions, HTTP codes, and occurrence
+  counts from `Error Breakdown` (or state in a single line that **0 errors** occurred across all monitored
+  transactions).
 
 
   Next steps:
 
-  - First bullet: Which slow journey, outlier transaction, or error to investigate first (bold the transaction/journey
-  name).
+  - Start with an imperative verb (e.g. "Investigate..."): Name the highest-priority regressed journey, SLA-breaching
+  outlier transaction, and/or failing endpoint to profile first.
 
-  - Second bullet: What practical tuning or fix to look into.
+  - Start with an imperative verb (e.g. "Optimise..." or "Resolve..."): Suggest concrete engineering checks or tuning
+  tied to the observed bottleneck/HTTP error codes (e.g. query indexing, caching, session/auth or upstream gateway
+  config).
 
-  - Third bullet: Re-running the test under the same load to confirm the fix worked.
+  - Start with an imperative verb (e.g. "Re-run..."): Recommend re-running the **{test_type}** test at **{vu_actual}
+  virtual users** for **{duration_minutes} minutes** after fixes to verify SLA compliance.
+label_inclusions:
+  - UJ
 label_exclusions:
   - c_Thinktime
   - Test Action

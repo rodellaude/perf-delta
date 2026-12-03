@@ -30,6 +30,7 @@ import { EndpointAndErrorsSection } from './components/EndpointAndErrorsSection'
 import { ErrorsDiagnosticsView } from './components/ErrorsDiagnosticsView';
 import { GlossaryView } from './components/GlossaryView';
 import { TrendsView } from './components/TrendsView';
+import { RegisterRunView } from './components/RegisterRunView';
 import { DatabaseExplorerView } from './components/DatabaseExplorerView';
 import { SettingsView } from './components/SettingsView';
 import { LoginModal } from './components/LoginModal';
@@ -418,7 +419,7 @@ export const App: React.FC = () => {
     }
     setIsAdmin(false);
     setAdminUsername(null);
-    if (activeTab === 'settings' || activeTab === 'database') {
+    if (activeTab === 'settings' || activeTab === 'database' || activeTab === 'register') {
       setActiveTab('overview');
     }
   };
@@ -831,7 +832,10 @@ export const App: React.FC = () => {
           </div>
 
           {/* Global Multi-Select Include / Exclude Filter Bar */}
-          {activeTab !== 'glossary' && activeTab !== 'settings' && activeTab !== 'database' && (
+          {activeTab !== 'glossary' &&
+            activeTab !== 'settings' &&
+            activeTab !== 'database' &&
+            activeTab !== 'register' && (
             <GlobalFilterBar
               apps={availableApps}
               scenarios={availableScenarios}
@@ -1086,7 +1090,22 @@ export const App: React.FC = () => {
           {/* TAB 6: GLOSSARY */}
           {activeTab === 'glossary' && <GlossaryView />}
 
-          {/* TAB 7: DB EXPLORER (Admin only) */}
+          {/* TAB 7: REGISTER RUN (Admin only) */}
+          {activeTab === 'register' && isAdmin && (
+            <RegisterRunView
+              vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
+              onRunRegistered={async () => {
+                await loadVaultRuns(true);
+              }}
+              onOpenRun={(runId) => {
+                const matched = matchRunByParam(runs, runId);
+                setSelectedRunId(matched || runId);
+                setActiveTab('overview');
+              }}
+            />
+          )}
+
+          {/* TAB 8: DB EXPLORER (Admin only) */}
           {activeTab === 'database' && isAdmin && (
             <DatabaseExplorerView
               currentRunId={rawSelectedRun.id}
@@ -1094,11 +1113,12 @@ export const App: React.FC = () => {
             />
           )}
 
-          {/* TAB 8: SETTINGS (Admin only) */}
+          {/* TAB 9: SETTINGS (Admin only) */}
           {activeTab === 'settings' && isAdmin && (
             <SettingsView
               vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
               onSettingsSaved={() => loadVaultRuns(true)}
+              onOpenRegisterView={() => setActiveTab('register')}
             />
           )}
         </main>

@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [string]$rawResultsFolder = "",
-    [string]$toolType = "jmeter"
+    [string]$toolType = "jmeter",
+    [string]$labelFilterParam = "",
+    [switch]$replaceExisting
 )
 
 ###################################################
@@ -52,10 +54,17 @@ if ($isInteractive) {
     Write-Host "e.g., ECAN_PeakLoad_ECan-UAT_10008_20261126.csv" -ForegroundColor DarkGray
     Write-Host ""
     while ([string]::IsNullOrWhiteSpace($rawResultsFolder)) {
-        $rawResultsFolder = (Read-Host "Enter FULL folder path containing CSV results").Trim().Trim('"')
-        if ([string]::IsNullOrWhiteSpace($rawResultsFolder)) { Write-Host "Folder path is required!" -ForegroundColor Red }
+        $rawResultsFolder = (Read-Host "Enter FULL folder path (or single .csv file path)").Trim().Trim('"')
+        if ([string]::IsNullOrWhiteSpace($rawResultsFolder)) { Write-Host "Folder or CSV file path is required!" -ForegroundColor Red }
     }
 }
 
-& node $CliScript "--folder=$rawResultsFolder" "--tool=$toolType"
+$cliArgs = @("--folder=$rawResultsFolder", "--tool=$toolType")
+if (-not [string]::IsNullOrWhiteSpace($labelFilterParam)) {
+    $cliArgs += "--labelFilterParam=$labelFilterParam"
+}
+if ($replaceExisting) {
+    $cliArgs += "--replaceExisting"
+}
+& node $CliScript @cliArgs
 exit $LASTEXITCODE

@@ -71,6 +71,8 @@ CSV files must follow the naming convention:
   .\register.ps1
   # Or non-interactive:
   .\register.ps1 -rawResultsFolder "C:\Projects\Reports\perf-delta\RawResults\10008" -toolType jmeter
+  # Optional label-prefix filtering and replacement of an existing BuildId:
+  .\register.ps1 -rawResultsFolder "C:\Projects\Reports\perf-delta\RawResults\10008" -toolType jmeter -labelFilterParam "UJ" -replaceExisting
   ```
 
 ---

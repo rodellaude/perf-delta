@@ -61,10 +61,21 @@ export function computeFallbackApdex(run: PerformanceTestRun): ApdexSummary {
   };
 }
 
-function fmtMs(v: number): string {
+export function fmtExecMs(v: number): string {
+  if (!Number.isFinite(v)) return '0';
+  if (Math.abs(v) >= 100) {
+    return Math.round(v).toLocaleString();
+  }
   return Number.isInteger(v)
     ? v.toLocaleString()
     : Number(v.toFixed(1)).toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
+export function fmtExecTps(tps: number, samples?: number): string {
+  if (samples !== undefined && samples > 0 && tps < 0.005) {
+    return `<0.01 TPS (${samples.toLocaleString()} samples)`;
+  }
+  return `${tps.toFixed(2)} TPS`;
 }
 
 function shortenUrlPath(rawUrl?: string): string {
@@ -91,16 +102,33 @@ export function synthesizeExecutiveSummary(
   const scopedEps = run.endpoints;
   const scopedScens = run.scenarios || [];
 
-  const breachedEps = scopedEps.filter((ep) =>
+  const rtBreachedEps = scopedEps.filter((ep) =>
     ep.rtBreached !== undefined
       ? ep.rtBreached
       : rtEnabled && ep.p95 > (ep.slaP95Ms || run.sla.p95Ms)
   );
+  const errBreachedEps = scopedEps.filter((ep) =>
+    ep.errorBreached !== undefined
+      ? ep.errorBreached
+      : errEnabled && ep.errorPct > run.sla.errorRatePct
+  );
+  const breachedEpsSet = new Set<string>([
+    ...rtBreachedEps.map((e) => e.endpoint),
+    ...errBreachedEps.map((e) => e.endpoint),
+  ]);
   const sortedByLatency = [...scopedEps].sort((a, b) => b.p95 - a.p95);
   const worst = sortedByLatency[0] || null;
 
-  const rtFailed = rtEnabled && (breachedEps.length > 0 || run.summary.p95ResponseTimeMs > run.sla.p95Ms);
-  const errFailed = errEnabled && run.summary.errorRatePct > run.sla.errorRatePct;
+  const baseEpMap = new Map<string, number>();
+  if (baselineRun) {
+    for (const ep of baselineRun.endpoints) {
+      baseEpMap.set(`${ep.appName || ''}|${ep.scenario || ''}|${ep.endpoint}`, ep.p95);
+      if (!baseEpMap.has(ep.endpoint)) baseEpMap.set(ep.endpoint, ep.p95);
+    }
+  }
+
+  const rtFailed = rtEnabled && (rtBreachedEps.length > 0 || run.summary.p95ResponseTimeMs > run.sla.p95Ms);
+  const errFailed = errEnabled && (errBreachedEps.length > 0 || run.summary.errorRatePct > run.sla.errorRatePct);
   const overallStatus: 'PASS' | 'FAIL' | 'INFO' = !showOverall
     ? 'INFO'
     : rtFailed || errFailed
@@ -112,10 +140,21 @@ export function synthesizeExecutiveSummary(
   const rtMetric = (run.sla.rtMetric || 'p95').toUpperCase();
   const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z]+-/i, '') : null;
 
+  const breachSummaryPhrase = (() => {
+    const parts: string[] = [];
+    if (rtEnabled) {
+      parts.push(`**${rtBreachedEps.length} ${rtMetric} ${rtBreachedEps.length === 1 ? 'breach' : 'breaches'}**`);
+    }
+    if (errEnabled && errBreachedEps.length > 0) {
+      parts.push(`**${errBreachedEps.length} error SLA ${errBreachedEps.length === 1 ? 'breach' : 'breaches'}**`);
+    }
+    return parts.length > 0 ? ` with ${parts.join(' and ')} recorded` : '';
+  })();
+
   const p95CompSentence = (() => {
-    const curP95 = fmtMs(run.summary.p95ResponseTimeMs);
+    const curP95 = fmtExecMs(run.summary.p95ResponseTimeMs);
     if (!baselineRun || baselineRun.summary.p95ResponseTimeMs <= 0) {
-      return `Overall **${rtMetric}** latency was **${curP95} ms** with **${breachedEps.length} ${rtMetric} ${breachedEps.length === 1 ? 'breach' : 'breaches'}** recorded.`;
+      return `Overall **${rtMetric}** latency was **${curP95} ms**${breachSummaryPhrase}.`;
     }
     const diffPct =
       ((run.summary.p95ResponseTimeMs - baselineRun.summary.p95ResponseTimeMs) /
@@ -132,7 +171,7 @@ export function synthesizeExecutiveSummary(
         : diffPct < -0.5
         ? 'a slight improvement'
         : 'broadly unchanged';
-    return `Overall **${rtMetric}** latency was **${curP95} ms**, ${qualifier} (**${sign}${diffPct.toFixed(1)}%**) compared with baseline run **#${cleanBaseId}** (**${fmtMs(baselineRun.summary.p95ResponseTimeMs)} ms**), with **${breachedEps.length} ${rtMetric} ${breachedEps.length === 1 ? 'breach' : 'breaches'}** recorded.`;
+    return `Overall **${rtMetric}** latency reached **${curP95} ms**, ${qualifier} (**${sign}${diffPct.toFixed(1)}%**) compared with baseline run **#${cleanBaseId}** (**${fmtExecMs(baselineRun.summary.p95ResponseTimeMs)} ms**)${breachSummaryPhrase}.`;
   })();
 
   const scopeSuffix =
@@ -140,76 +179,173 @@ export function synthesizeExecutiveSummary(
       ? ` (filtered scope: **${selectedApp}**)`
       : '';
 
-  const paragraph1 = `The **${testTitle}** test on **${runDate}** held **${run.summary.peakVUs.toLocaleString()} virtual users** for **${run.durationMinutes} minutes**${scopeSuffix}, sustaining an average throughput of **${run.summary.avgThroughputRps.toFixed(2)} TPS** across **${run.summary.totalRequests.toLocaleString()} requests** with a **${run.summary.errorRatePct.toFixed(2)}% error rate**. ${p95CompSentence}`;
+  const paragraph1 = `The **${testTitle}** test on **${runDate}** ran **${run.summary.peakVUs.toLocaleString()} virtual users** for **${run.durationMinutes} minutes**${scopeSuffix}, sustaining an average throughput of **${run.summary.avgThroughputRps.toFixed(2)} TPS** across **${run.summary.totalRequests.toLocaleString()} requests** with a **${run.summary.errorRatePct.toFixed(2)}% error rate**. ${p95CompSentence}`;
 
   // Build AI-parity nested bullet sections
   const paragraphs: string[] = [paragraph1];
 
-  const improved: { name: string; p95: number; baseP95: number; pct: number; tps: number; errPct: number }[] = [];
-  const stable: { name: string; p95: number; baseP95: number; pct: number; tps: number; errPct: number }[] = [];
-  const regressed: { name: string; p95: number; baseP95: number; pct: number; tps: number; errPct: number }[] = [];
+  interface ScenDeltaItem {
+    name: string;
+    samples: number;
+    p95: number;
+    baseP95?: number;
+    pct?: number;
+    tps: number;
+    errPct: number;
+    baseErrPct?: number;
+    errBreached: boolean;
+  }
+
+  const improved: ScenDeltaItem[] = [];
+  const stable: ScenDeltaItem[] = [];
+  const regressedOrErr: ScenDeltaItem[] = [];
+  const unmatched: ScenDeltaItem[] = [];
 
   if (baselineRun && scopedScens.length > 0) {
-    const baseScenMap = new Map<string, number>();
+    const baseScenMap = new Map<string, { p95: number; errorPct: number }>();
     for (const bs of baselineRun.scenarios || []) {
-      baseScenMap.set(`${bs.appName}|${bs.scenario}`, bs.p95);
-      if (!baseScenMap.has(bs.scenario)) baseScenMap.set(bs.scenario, bs.p95);
+      baseScenMap.set(`${bs.appName}|${bs.scenario}`, { p95: bs.p95, errorPct: bs.errorPct });
+      if (!baseScenMap.has(bs.scenario)) baseScenMap.set(bs.scenario, { p95: bs.p95, errorPct: bs.errorPct });
     }
 
     for (const sc of scopedScens) {
-      const baseP95 = baseScenMap.get(`${sc.appName}|${sc.scenario}`) ?? baseScenMap.get(sc.scenario);
-      if (baseP95 && baseP95 > 0) {
-        const pct = ((sc.p95 - baseP95) / baseP95) * 100;
-        const item = { name: sc.scenario, p95: sc.p95, baseP95, pct, tps: sc.throughput, errPct: sc.errorPct };
-        if (pct <= -5) improved.push(item);
-        else if (pct >= 5) regressed.push(item);
-        else stable.push(item);
+      const baseSc = baseScenMap.get(`${sc.appName}|${sc.scenario}`) ?? baseScenMap.get(sc.scenario);
+      const errBreached =
+        (errEnabled && sc.errorPct > run.sla.errorRatePct) ||
+        (baseSc !== undefined && sc.errorPct - baseSc.errorPct >= 0.5);
+
+      if (baseSc && baseSc.p95 > 0) {
+        const pct = ((sc.p95 - baseSc.p95) / baseSc.p95) * 100;
+        const item: ScenDeltaItem = {
+          name: sc.scenario,
+          samples: sc.samples,
+          p95: sc.p95,
+          baseP95: baseSc.p95,
+          pct,
+          tps: sc.throughput,
+          errPct: sc.errorPct,
+          baseErrPct: baseSc.errorPct,
+          errBreached,
+        };
+        if (errBreached || pct >= 5) {
+          regressedOrErr.push(item);
+        } else if (pct <= -5) {
+          improved.push(item);
+        } else {
+          stable.push(item);
+        }
+      } else {
+        const item: ScenDeltaItem = {
+          name: sc.scenario,
+          samples: sc.samples,
+          p95: sc.p95,
+          tps: sc.throughput,
+          errPct: sc.errorPct,
+          errBreached,
+        };
+        if (errBreached) {
+          regressedOrErr.push(item);
+        } else {
+          unmatched.push(item);
+        }
       }
     }
 
-    improved.sort((a, b) => a.pct - b.pct);
-    regressed.sort((a, b) => b.pct - a.pct);
-    stable.sort((a, b) => b.tps - a.tps);
+    improved.sort((a, b) => (a.pct ?? 0) - (b.pct ?? 0));
+    regressedOrErr.sort((a, b) => {
+      if (a.errBreached !== b.errBreached) return a.errBreached ? -1 : 1;
+      return (b.pct ?? 0) - (a.pct ?? 0);
+    });
+    stable.sort((a, b) => b.tps - a.tps || b.samples - a.samples);
 
     if (improved.length > 0) {
       paragraphs.push('- **Improved:**');
-      for (const it of improved.slice(0, 8)) {
+      for (const it of improved.slice(0, 6)) {
         paragraphs.push(
-          `  - **${it.name}:** P95 **${fmtMs(it.p95)} ms** (**${it.pct.toFixed(1)}%** vs baseline **${fmtMs(it.baseP95)} ms**), ${it.tps.toFixed(2)} TPS, ${it.errPct.toFixed(2)}% error rate`
+          `  - **${it.name}:** P95 **${fmtExecMs(it.p95)} ms** (**${(it.pct ?? 0).toFixed(1)}%** vs baseline **${fmtExecMs(it.baseP95 ?? 0)} ms**), ${fmtExecTps(it.tps, it.samples)}, ${it.errPct.toFixed(2)}% error rate`
         );
       }
     }
 
-    if (stable.length > 0) {
+    if (stable.length >= 4) {
+      const minP95 = Math.min(...stable.map((s) => s.p95));
+      const maxP95 = Math.max(...stable.map((s) => s.p95));
+      const lead = stable
+        .slice(0, 2)
+        .map((s) => {
+          const sign = (s.pct ?? 0) > 0 ? '+' : '';
+          return `**${s.name}** (**${fmtExecMs(s.p95)} ms**, **${sign}${(s.pct ?? 0).toFixed(1)}%**, ${fmtExecTps(s.tps, s.samples)})`;
+        })
+        .join(' and ');
       paragraphs.push('- **Broadly Stable:**');
-      for (const it of stable.slice(0, 8)) {
-        const sign = it.pct > 0 ? '+' : '';
+      paragraphs.push(
+        `  - **${stable.length} user journeys** remained within ±5% of baseline **#${cleanBaseId}** (P95 range **${fmtExecMs(minP95)}–${fmtExecMs(maxP95)} ms**) with clean error rates, led by ${lead}.`
+      );
+    } else if (stable.length > 0) {
+      paragraphs.push('- **Broadly Stable:**');
+      for (const it of stable) {
+        const sign = (it.pct ?? 0) > 0 ? '+' : '';
         paragraphs.push(
-          `  - **${it.name}:** P95 **${fmtMs(it.p95)} ms** (**${sign}${it.pct.toFixed(1)}%** vs baseline **${fmtMs(it.baseP95)} ms**), ${it.tps.toFixed(2)} TPS, ${it.errPct.toFixed(2)}% error rate`
+          `  - **${it.name}:** P95 **${fmtExecMs(it.p95)} ms** (**${sign}${(it.pct ?? 0).toFixed(1)}%** vs baseline **${fmtExecMs(it.baseP95 ?? 0)} ms**), ${fmtExecTps(it.tps, it.samples)}, ${it.errPct.toFixed(2)}% error rate`
         );
       }
+    }
+
+    if (unmatched.length > 0) {
+      const topUnmatched = [...unmatched]
+        .sort((a, b) => b.samples - a.samples)
+        .slice(0, 3)
+        .map((u) => `**${u.name}** (**${fmtExecMs(u.p95)} ms**, ${fmtExecTps(u.tps, u.samples)})`)
+        .join(', ');
+      paragraphs.push('- **Unmatched Journeys (No Baseline Equivalent):**');
+      paragraphs.push(
+        `  - **${unmatched.length} ${unmatched.length === 1 ? 'journey' : 'journeys'}** had no exact thread-group name match in **#${cleanBaseId}** (including ${topUnmatched}).`
+      );
     }
   } else if (scopedScens.length > 0) {
     // Standalone run (no baseline)
     paragraphs.push('- **Key User Journeys (P95):**');
     for (const sc of [...scopedScens].sort((a, b) => b.p95 - a.p95).slice(0, 6)) {
       paragraphs.push(
-        `  - **${sc.scenario}:** P95 **${fmtMs(sc.p95)} ms**, ${sc.throughput.toFixed(2)} TPS, ${sc.errorPct.toFixed(2)}% error rate`
+        `  - **${sc.scenario}:** P95 **${fmtExecMs(sc.p95)} ms**, ${fmtExecTps(sc.throughput, sc.samples)}, ${sc.errorPct.toFixed(2)}% error rate`
       );
     }
   }
 
-  // Regressions & Slowest Outlier
-  if (regressed.length > 0 || worst) {
-    paragraphs.push('- **Regressions & Slowest Outlier:**');
-    for (const it of regressed.slice(0, 6)) {
+  // Regressions & SLA Breaches
+  if (regressedOrErr.length > 0 || worst || rtBreachedEps.length > 0) {
+    paragraphs.push('- **Regressions & SLA Breaches:**');
+    for (const it of regressedOrErr.slice(0, 6)) {
+      const deltaText =
+        it.baseP95 !== undefined && it.pct !== undefined
+          ? ` (**${it.pct > 0 ? '+' : ''}${it.pct.toFixed(1)}%** vs baseline **${fmtExecMs(it.baseP95)} ms**)`
+          : '';
+      const errTag = it.errBreached
+        ? ` — **${it.errPct.toFixed(2)}% error rate** (exceeds **${run.sla.errorRatePct}%** SLA)`
+        : `, ${it.errPct.toFixed(2)}% error rate`;
       paragraphs.push(
-        `  - **${it.name}:** P95 **${fmtMs(it.p95)} ms** (**+${it.pct.toFixed(1)}%** vs baseline **${fmtMs(it.baseP95)} ms**), ${it.tps.toFixed(2)} TPS`
+        `  - **${it.name}:** P95 **${fmtExecMs(it.p95)} ms**${deltaText}, ${fmtExecTps(it.tps, it.samples)}${errTag}`
       );
     }
     if (worst) {
+      const worstBase =
+        baseEpMap.get(`${worst.appName || ''}|${worst.scenario || ''}|${worst.endpoint}`) ??
+        baseEpMap.get(worst.endpoint);
+      const worstDelta =
+        worstBase && worstBase > 0
+          ? `, **${worst.p95 - worstBase > 0 ? '+' : ''}${(((worst.p95 - worstBase) / worstBase) * 100).toFixed(1)}%** vs baseline **${fmtExecMs(worstBase)} ms**`
+          : '';
       paragraphs.push(
-        `  - Slowest transaction: **${worst.endpoint}** at **${fmtMs(worst.p95)} ms** (${rtMetric} vs **${worst.slaP95Ms.toLocaleString()} ms** target)`
+        `  - Slowest outlier transaction: **${worst.endpoint}** at **${fmtExecMs(worst.p95)} ms** (${rtMetric} vs **${worst.slaP95Ms.toLocaleString()} ms** target${worstDelta})`
+      );
+    }
+    const otherRtBreaches = rtBreachedEps
+      .filter((e) => !worst || e.endpoint !== worst.endpoint)
+      .sort((a, b) => b.p95 - a.p95)
+      .slice(0, 3);
+    for (const br of otherRtBreaches) {
+      paragraphs.push(
+        `  - Additional ${rtMetric} SLA breach: **${br.endpoint}** at **${fmtExecMs(br.p95)} ms** vs **${br.slaP95Ms.toLocaleString()} ms** target`
       );
     }
   }
@@ -223,7 +359,7 @@ export function synthesizeExecutiveSummary(
       const pathStr = shortenUrlPath(d.url);
       const reason = d.failureMessage || d.responseMessage || 'Request failed';
       paragraphs.push(
-        `  - **${d.scenario || d.endpoint}:** **${d.count.toLocaleString()}** ${d.count === 1 ? 'occurrence' : 'occurrences'} of **HTTP ${d.responseCode}** (${reason})${pathStr ? ` on \`${pathStr}\`` : ''}`
+        `  - **${d.endpoint}** (${d.scenario || 'General'}): **${d.count.toLocaleString()}** ${d.count === 1 ? 'occurrence' : 'occurrences'} of **HTTP ${d.responseCode}** (${reason})${pathStr ? ` on \`${pathStr}\`` : ''}`
       );
     }
   } else {
@@ -237,18 +373,18 @@ export function synthesizeExecutiveSummary(
 
   const paragraph2 =
     worst
-      ? `Slowest outlier was **${worst.endpoint}** at **${fmtMs(worst.p95)} ms** (Apdex **${apdex.score.toFixed(2)} — ${apdex.rating}**).`
+      ? `Slowest outlier was **${worst.endpoint}** at **${fmtExecMs(worst.p95)} ms** (Apdex **${apdex.score.toFixed(2)} — ${apdex.rating}**).`
       : `Overall Apdex user experience scored **${apdex.score.toFixed(2)} (${apdex.rating})**.`;
 
   // 3 Targeted British-English Next Steps (with inline bolding)
   const nextSteps: string[] = [];
-  if (regressed.length > 0 && worst) {
+  if (regressedOrErr.length > 0 && worst) {
     nextSteps.push(
-      `Investigate the regressed journey **${regressed[0].name}** (**+${regressed[0].pct.toFixed(1)}%**) and slowest outlier **${worst.endpoint}** (**${fmtMs(worst.p95)} ms** ${rtMetric}) first to isolate backend bottlenecks.`
+      `Investigate **${regressedOrErr[0].name}**${regressedOrErr[0].pct !== undefined ? ` (**${regressedOrErr[0].pct > 0 ? '+' : ''}${regressedOrErr[0].pct.toFixed(1)}%**)` : ''} and the slowest outlier transaction **${worst.endpoint}** (**${fmtExecMs(worst.p95)} ms** ${rtMetric}) first to isolate backend bottlenecks.`
     );
   } else if (worst) {
     nextSteps.push(
-      `Prioritise profiling **${worst.endpoint}** (**${fmtMs(worst.p95)} ms** ${rtMetric} vs **${worst.slaP95Ms.toLocaleString()} ms** target) in server/APM traces to identify slow queries, payload bloat, or downstream waits.`
+      `Prioritise profiling **${worst.endpoint}** (**${fmtExecMs(worst.p95)} ms** ${rtMetric} vs **${worst.slaP95Ms.toLocaleString()} ms** target) in server/APM traces to identify slow queries, payload bloat, or downstream waits.`
     );
   }
 
@@ -257,7 +393,7 @@ export function synthesizeExecutiveSummary(
     const topHttp = run.httpErrors[0];
     if (topDetail) {
       nextSteps.push(
-        `Review gateway timeouts, connection pooling, and upstream health for **HTTP ${topDetail.responseCode}** failures on **${topDetail.endpoint}** (${topDetail.count.toLocaleString()} occurrences) and optimise caching/database indexing where latency spiked.`
+        `Resolve **HTTP ${topDetail.responseCode}** failures on **${topDetail.endpoint}** (**${topDetail.count.toLocaleString()}** occurrences) by checking session/auth handling, upstream gateway health, and database query plans.`
       );
     } else if (topHttp) {
       nextSteps.push(
@@ -266,12 +402,12 @@ export function synthesizeExecutiveSummary(
     }
   } else {
     nextSteps.push(
-      `Look into practical tuning such as database query indexing, response caching, and payload optimisation on the slowest transactions while retaining this clean run as a reference baseline.`
+      `Optimise database query indexing, response caching, and payload size on the slowest transactions while retaining this clean run as a reference baseline.`
     );
   }
 
   nextSteps.push(
-    `Re-run the **${testTitle}** test under the same **${run.summary.peakVUs.toLocaleString()} virtual users** load profile after applying fixes to confirm latency improvements and error stability.`
+    `Re-run the **${testTitle}** test under the same **${run.summary.peakVUs.toLocaleString()} virtual users** workload for **${run.durationMinutes} minutes** after applying fixes to confirm latency and error stability.`
   );
 
   return {
@@ -281,7 +417,7 @@ export function synthesizeExecutiveSummary(
     paragraphs,
     nextSteps,
     apdex,
-    breachedEndpointsCount: breachedEps.length,
+    breachedEndpointsCount: breachedEpsSet.size,
     slowestEndpoint: worst ? { name: worst.endpoint, p95: worst.p95, sla: worst.slaP95Ms } : null,
   };
 }
