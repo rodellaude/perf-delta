@@ -82,19 +82,24 @@ export interface ChartObservationPayload {
 export interface SavedDiagnosticChart {
   chartId: string;
   runId: string;
-  chartType: 'histogram';
+  chartType: 'histogram' | 'chart-studio';
   title: string;
   scopeLabel: string;
   config: {
-    binMs: number;
-    capMode: 'auto' | 'sla2x' | 'none';
-    layoutMode: 'side-by-side' | 'grouped';
-    yMode: 'count' | 'pct';
+    binMs?: number;
+    capMode?: 'auto' | 'sla2x' | 'none';
+    layoutMode?: 'side-by-side' | 'grouped';
+    yMode?: 'count' | 'pct';
     legendBy?: LegendByMode;
-    baselineRunIds: string[];
-    selectedApp: string;
+    baselineRunIds?: string[];
+    selectedApp?: string;
+    // chart-studio config fields
+    axisScale?: 'shared' | 'independent';
+    timeBucketSecs?: number;
+    markType?: string;
   };
-  data: DiagnosticHistogramPayload;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  data: DiagnosticHistogramPayload | any;
   observation?: ChartObservationPayload | null;
   createdBy?: string;
   createdAt?: string;

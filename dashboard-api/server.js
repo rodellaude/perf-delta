@@ -2446,70 +2446,91 @@ app.post('/api/diagnostic-charts/:chartId/observation/ai', requireAdmin, async (
     const esc = (v) => String(v ?? '').replace(/'/g, "''");
     const rows = await queryAll(
       conn,
-      `SELECT title, scope_label, config_json, data_json FROM diagnostic_charts WHERE chart_id = '${esc(chartId)}' LIMIT 1`
+      `SELECT chart_type, title, scope_label, config_json, data_json FROM diagnostic_charts WHERE chart_id = '${esc(chartId)}' LIMIT 1`
     );
     if (rows.length === 0) {
       return res.status(404).json({ ok: false, reason: 'Saved chart not found.' });
     }
     const row = rows[0];
-    const chartTitle = String(row.title || 'Response Time Histogram');
+    const savedChartType = String(row.chart_type || 'histogram');
+    const chartTitle = String(row.title || 'Custom Diagnostic Chart');
     const scopeLabel = String(row.scope_label || 'All Applications');
     const data = JSON.parse(String(row.data_json || '{}'));
-    const apps = Array.isArray(data.apps) ? data.apps : [];
-
-    const appSummaries = apps.map((a) => {
-      const topBins = [...(a.bins || [])]
-        .sort((x, y) => y.count - x.count)
-        .slice(0, 3)
-        .map((b) => `${b.label} ms: ${b.count.toLocaleString()} tx (${b.pct}%)`)
-        .join('; ');
-      const overflowBin = (a.bins || []).find((b) => b.isOverflow);
-      const legendSeries = Array.isArray(a.legendSeries) ? a.legendSeries : [];
-      let legendContribLine = '';
-      if (legendSeries.length > 0 && overflowBin && overflowBin.breakdown) {
-        const topTail = legendSeries
-          .map((ls) => ({ label: ls.label, count: overflowBin.breakdown[ls.key] || 0 }))
-          .filter((x) => x.count > 0)
-          .sort((x, y) => y.count - x.count)
-          .slice(0, 3)
-          .map((x) => `${x.label} (${x.count.toLocaleString()} tx)`)
-          .join(', ');
-        if (topTail) {
-          legendContribLine = `Top ${data.legendBy || 'series'} contributors in overflow tail (${overflowBin.label} ms): ${topTail}`;
-        }
-      }
-      const baseLines = (a.baselines || []).map((b) => {
-        const dP95 = b.p95Ms > 0 ? (((a.p95Ms - b.p95Ms) / b.p95Ms) * 100).toFixed(1) : 'N/A';
-        const bTop = [...(b.bins || [])].sort((x, y) => y.count - x.count)[0];
-        return `  - Baseline ${b.label}: ${b.totalSamples.toLocaleString()} tx, P50 ${Math.round(b.p50Ms)} ms, P95 ${Math.round(b.p95Ms)} ms (Current vs ${b.label}: ${Number(dP95) > 0 ? '+' : ''}${dP95}%), peak bin ${bTop ? `${bTop.label} ms (${bTop.pct}%)` : 'N/A'}`;
-      });
-      return [
-        `Application: ${a.appName} | Samples: ${a.totalSamples.toLocaleString()} | Min: ${Math.round(a.minMs)} ms | Avg: ${Math.round(a.avgMs)} ms | P50: ${Math.round(a.p50Ms)} ms | P90: ${Math.round(a.p90Ms)} ms | P95: ${Math.round(a.p95Ms)} ms | P99: ${Math.round(a.p99Ms)} ms | Max: ${Math.round(a.maxMs)} ms`,
-        `Top Peak Bins (${data.binMs} ms width): ${topBins || 'N/A'}`,
-        overflowBin ? `Overflow Tail (${overflowBin.label} ms): ${overflowBin.count.toLocaleString()} tx (${overflowBin.pct}%)` : 'Overflow Tail: 0 tx',
-        ...(legendContribLine ? [legendContribLine] : []),
-        ...(baseLines.length > 0 ? ['Baseline Comparisons:', ...baseLines] : ['Baseline Comparisons: None (single run)']),
-      ].join('\n');
-    });
-
     const customNotes = String(req.body?.customNotes || '').trim();
     const existingParas = Array.isArray(req.body?.existingParagraphs)
       ? req.body.existingParagraphs.map((p) => String(p || '').trim()).filter(Boolean)
       : [];
 
-    let prompt = [
-      'You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a Response Time Distribution Histogram in a performance test report.',
-      'STRICT RULES:',
-      '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
-      '- Use plain natural British English. Bold key numbers and bin ranges with **...**.',
-      '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
-      '- Output 1 short opening sentence (distribution shape / modal peak) followed by 2 to 3 concise bullet points starting with "- " covering tail latency, outliers/overflow, and baseline shift (if baselines exist).',
-      '',
-      `Chart Title: ${chartTitle}`,
-      `Scope: ${scopeLabel} | Bin Width: ${data.binMs || 250} ms`,
-      '',
-      appSummaries.join('\n\n'),
-    ].join('\n');
+    let prompt = '';
+    if (savedChartType === 'chart-studio') {
+      const rawRows = Array.isArray(data.rawRows) ? data.rawRows : [];
+      const seriesLabels = Array.isArray(data.series) ? data.series.map((s) => s.label).join(', ') : 'All';
+      const sampleLines = rawRows.slice(0, 40).map((r) => JSON.stringify(r)).join('\n');
+      prompt = [
+        'You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a custom performance chart in a performance test report.',
+        'STRICT RULES:',
+        '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
+        '- Use plain natural British English. Bold key numbers, transaction/scenario names, and test IDs with **...**.',
+        '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
+        '- Output 1 short opening sentence summarising the main pattern followed by 2 to 3 concise bullet points starting with "- " highlighting key outliers, trends, or run-to-run differences.',
+        '',
+        `Chart Title: ${chartTitle}`,
+        `Chart Spec: ${scopeLabel} | Layout: ${data.layout || 'chart'} (${data.mode || 'bar'}) | Series: ${seriesLabels}`,
+        '',
+        `Data Sample (${rawRows.length} rows total, showing up to 40):`,
+        sampleLines || '(No rows)',
+      ].join('\n');
+    } else {
+      const apps = Array.isArray(data.apps) ? data.apps : [];
+      const appSummaries = apps.map((a) => {
+        const topBins = [...(a.bins || [])]
+          .sort((x, y) => y.count - x.count)
+          .slice(0, 3)
+          .map((b) => `${b.label} ms: ${b.count.toLocaleString()} tx (${b.pct}%)`)
+          .join('; ');
+        const overflowBin = (a.bins || []).find((b) => b.isOverflow);
+        const legendSeries = Array.isArray(a.legendSeries) ? a.legendSeries : [];
+        let legendContribLine = '';
+        if (legendSeries.length > 0 && overflowBin && overflowBin.breakdown) {
+          const topTail = legendSeries
+            .map((ls) => ({ label: ls.label, count: overflowBin.breakdown[ls.key] || 0 }))
+            .filter((x) => x.count > 0)
+            .sort((x, y) => y.count - x.count)
+            .slice(0, 3)
+            .map((x) => `${x.label} (${x.count.toLocaleString()} tx)`)
+            .join(', ');
+          if (topTail) {
+            legendContribLine = `Top ${data.legendBy || 'series'} contributors in overflow tail (${overflowBin.label} ms): ${topTail}`;
+          }
+        }
+        const baseLines = (a.baselines || []).map((b) => {
+          const dP95 = b.p95Ms > 0 ? (((a.p95Ms - b.p95Ms) / b.p95Ms) * 100).toFixed(1) : 'N/A';
+          const bTop = [...(b.bins || [])].sort((x, y) => y.count - x.count)[0];
+          return `  - Baseline ${b.label}: ${b.totalSamples.toLocaleString()} tx, P50 ${Math.round(b.p50Ms)} ms, P95 ${Math.round(b.p95Ms)} ms (Current vs ${b.label}: ${Number(dP95) > 0 ? '+' : ''}${dP95}%), peak bin ${bTop ? `${bTop.label} ms (${bTop.pct}%)` : 'N/A'}`;
+        });
+        return [
+          `Application: ${a.appName} | Samples: ${a.totalSamples.toLocaleString()} | Min: ${Math.round(a.minMs)} ms | Avg: ${Math.round(a.avgMs)} ms | P50: ${Math.round(a.p50Ms)} ms | P90: ${Math.round(a.p90Ms)} ms | P95: ${Math.round(a.p95Ms)} ms | P99: ${Math.round(a.p99Ms)} ms | Max: ${Math.round(a.maxMs)} ms`,
+          `Top Peak Bins (${data.binMs} ms width): ${topBins || 'N/A'}`,
+          overflowBin ? `Overflow Tail (${overflowBin.label} ms): ${overflowBin.count.toLocaleString()} tx (${overflowBin.pct}%)` : 'Overflow Tail: 0 tx',
+          ...(legendContribLine ? [legendContribLine] : []),
+          ...(baseLines.length > 0 ? ['Baseline Comparisons:', ...baseLines] : ['Baseline Comparisons: None (single run)']),
+        ].join('\n');
+      });
+
+      prompt = [
+        'You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a Response Time Distribution Histogram in a performance test report.',
+        'STRICT RULES:',
+        '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
+        '- Use plain natural British English. Bold key numbers and bin ranges with **...**.',
+        '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
+        '- Output 1 short opening sentence (distribution shape / modal peak) followed by 2 to 3 concise bullet points starting with "- " covering tail latency, outliers/overflow, and baseline shift (if baselines exist).',
+        '',
+        `Chart Title: ${chartTitle}`,
+        `Scope: ${scopeLabel} | Bin Width: ${data.binMs || 250} ms`,
+        '',
+        appSummaries.join('\n\n'),
+      ].join('\n');
+    }
 
     if (customNotes) {
       if (existingParas.length > 0) {
@@ -2708,6 +2729,11 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     'connect',
     'active_vus',
   ]);
+  const ALLOWED_TIME_BUCKETS = [5, 10, 15, 30, 60, 300];
+  const parsedTimeBucket = Math.round(Number(body.timeBucketSecs));
+  const timeBucketSecs = ALLOWED_TIME_BUCKETS.includes(parsedTimeBucket) ? parsedTimeBucket : 60;
+  const timeBucketLabel = timeBucketSecs < 60 ? `${timeBucketSecs}s` : `${Math.round(timeBucketSecs / 60)}m`;
+
   const DIM_LABELS = {
     run_id: 'Test ID',
     app_name: 'Application',
@@ -2715,7 +2741,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     transaction: 'Transaction',
     response_code: 'HTTP Status',
     success: 'Pass / Fail',
-    time_bucket: 'Time (1m)',
+    time_bucket: `Time (${timeBucketLabel})`,
     rt_bin: 'RT Bin (ms)',
   };
   const MEASURE_META = {
@@ -2803,7 +2829,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
         ? "COALESCE(NULLIF(REGEXP_REPLACE(CAST(responseCode AS VARCHAR), '\\.0$', ''), ''), 'N/A')"
         : "'N/A'",
       success: `CASE WHEN (${isPassExpr}) THEN 'Pass' ELSE 'Fail' END`,
-      time_bucket: "CAST(FLOOR(epoch(timestamp) / 60) * 60 AS BIGINT)",
+      time_bucket: `CAST(FLOOR(epoch(timestamp) / ${timeBucketSecs}) * ${timeBucketSecs} AS BIGINT)`,
       rt_bin: `CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT)`,
     };
 
@@ -2894,7 +2920,9 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
         return `${n.toLocaleString()}–${(n + binMs).toLocaleString()}`;
       }
       if (fieldId === 'time_bucket') {
-        return formatHm(toNum(rawVal, 0), timezone);
+        return timeBucketSecs < 60
+          ? formatHms(toNum(rawVal, 0) * 1000, timezone)
+          : formatHm(toNum(rawVal, 0), timezone);
       }
       return String(rawVal ?? '');
     };
@@ -3077,7 +3105,10 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
             rowKey,
             cols: fmtParts,
             sortTotal: 0,
-            numKey: rDims.length === 1 && rDims[0] === 'rt_bin' ? Number(rawParts[0]) : 0,
+            numKey:
+              rDims.length === 1 && (rDims[0] === 'rt_bin' || rDims[0] === 'time_bucket')
+                ? Number(rawParts[0])
+                : 0,
             trackValues: {},
           });
         }
@@ -3112,7 +3143,8 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
         selectedRows.sort((a, b) => a.numKey - b.numKey);
         selectedRows = selectedRows.slice(0, 60);
       } else if (rDims.length === 1 && rDims[0] === 'time_bucket') {
-        selectedRows.sort((a, b) => a.cols[0].localeCompare(b.cols[0]));
+        selectedRows.sort((a, b) => a.numKey - b.numKey);
+        if (selectedRows.length > 600) selectedRows = selectedRows.slice(0, 600);
       } else if (sortDir === 'label') {
         selectedRows.sort((a, b) => a.cols.join(' | ').localeCompare(b.cols.join(' | ')));
         selectedRows = selectedRows.slice(0, topN);
@@ -3291,6 +3323,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
         if (entries.length > 60) entries = entries.slice(0, 60);
       } else if (singleInnerField === 'time_bucket') {
         entries.sort((a, b) => a[1].numKey - b[1].numKey);
+        if (entries.length > 600) entries = entries.slice(0, 600);
       } else if (sortDir === 'label') {
         entries.sort((a, b) => a[1].label.localeCompare(b[1].label));
         entries = entries.slice(0, topN);

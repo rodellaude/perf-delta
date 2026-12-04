@@ -1287,6 +1287,11 @@ export const App: React.FC = () => {
                 currentRun={rawSelectedRun}
                 baselineRuns={rawBaselineRuns}
                 theme={theme}
+                onChartSaved={(chart, nextShow) => {
+                  setCustomCharts((prev) => [...prev, chart]);
+                  setShowCustomChartsInReport(nextShow);
+                }}
+                onOpenCustomCharts={() => setActiveTab('custom-charts')}
               />
             )}
 

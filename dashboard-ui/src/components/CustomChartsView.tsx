@@ -15,8 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { AppHistogramCard } from './DiagnosticChartsView';
+import { StudioChartCard, StudioQueryResult } from './StudioChartCard';
 import { PerformanceTestRun } from '../types/performance';
-import { ChartObservationPayload, SavedDiagnosticChart } from '../utils/offlineData';
+import { AppHistogramData, ChartObservationPayload, DiagnosticHistogramPayload, SavedDiagnosticChart } from '../utils/offlineData';
 
 interface CustomChartsViewProps {
   run: PerformanceTestRun;
@@ -419,7 +420,48 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
       ) : (
         <div className="space-y-4">
           {charts.map((chart) => {
-            const apps = chart.data?.apps || [];
+            if (chart.chartType === 'chart-studio') {
+              const studioData = chart.data as StudioQueryResult;
+              return (
+                <StudioChartCard
+                  key={chart.chartId}
+                  result={studioData}
+                  title={chart.title}
+                  scopeBadge={chart.scopeLabel && chart.scopeLabel !== chart.title ? chart.scopeLabel : undefined}
+                  axisScale={chart.config?.axisScale || 'shared'}
+                  theme={theme}
+                  headerActions={
+                    isAdmin && !offlineMode ? (
+                      <button
+                        type="button"
+                        disabled={deletingId === chart.chartId}
+                        onClick={() => handleDelete(chart.chartId)}
+                        className="inline-flex items-center gap-1 rounded border border-[#EF4444]/35 bg-[#EF4444]/10 px-2 py-1 text-[10.5px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20 disabled:opacity-50 transition-colors"
+                        title="Delete this custom chart from the report"
+                      >
+                        {deletingId === chart.chartId ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        Delete
+                      </button>
+                    ) : undefined
+                  }
+                  footerContent={
+                    <ChartObservationPanel
+                      chart={chart}
+                      isAdmin={isAdmin}
+                      offlineMode={offlineMode}
+                      onUpdateObservation={onUpdateObservation}
+                    />
+                  }
+                />
+              );
+            }
+
+            const histData = chart.data as DiagnosticHistogramPayload | undefined;
+            const apps: AppHistogramData[] = histData?.apps || [];
             return (
               <div key={chart.chartId} className="space-y-2">
                 {apps.map((appData, idx) => (

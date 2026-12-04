@@ -17,6 +17,7 @@ import {
   Layers,
   LineChart as LineChartIcon,
   Loader2,
+  PlusCircle,
   RotateCcw,
   ScatterChart as ScatterChartIcon,
   Search,
@@ -42,6 +43,7 @@ import {
 } from 'recharts';
 import { PerformanceTestRun } from '../types/performance';
 import { copyChartContainerAsPng } from '../utils/chartExport';
+import { SavedDiagnosticChart } from '../utils/offlineData';
 
 type StudioChartType = 'grouped-bar' | 'stacked-bar' | 'line' | 'area' | 'scatter';
 type StudioAgg = 'p95' | 'avg' | 'p50' | 'p90' | 'p99' | 'max' | 'min' | 'sum' | 'count';
@@ -68,7 +70,7 @@ const DIMENSIONS: FieldDef[] = [
   { id: 'transaction', label: 'Transaction', kind: 'dimension' },
   { id: 'response_code', label: 'HTTP Status', kind: 'dimension' },
   { id: 'success', label: 'Pass / Fail', kind: 'dimension' },
-  { id: 'time_bucket', label: 'Time Bucket (1m)', kind: 'dimension' },
+  { id: 'time_bucket', label: 'Time Bucket', kind: 'dimension' },
   { id: 'rt_bin', label: 'Response Time Bin (ms)', kind: 'dimension' },
 ];
 
@@ -179,6 +181,8 @@ interface ChartStudioViewProps {
   currentRun: PerformanceTestRun;
   baselineRuns: PerformanceTestRun[];
   theme: 'dark' | 'light';
+  onChartSaved?: (chart: SavedDiagnosticChart, nextShowInReport: boolean) => void;
+  onOpenCustomCharts?: () => void;
 }
 
 function shortRunCode(r: PerformanceTestRun): string {
@@ -257,6 +261,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   currentRun,
   baselineRuns,
   theme,
+  onChartSaved,
+  onOpenCustomCharts,
 }) => {
   const [chartType, setChartType] = useState<StudioChartType>('grouped-bar');
   const [axisScale, setAxisScale] = useState<'shared' | 'independent'>('shared');
@@ -281,6 +287,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
 
   // Query options
   const [binMs, setBinMs] = useState<number>(250);
+  const [timeBucketSecs, setTimeBucketSecs] = useState<number>(60);
   const [topN, setTopN] = useState<number>(15);
   const [sortDir, setSortDir] = useState<'desc' | 'asc' | 'label'>('desc');
   const [applyGlobalFilters, setApplyGlobalFilters] = useState<boolean>(true);
@@ -302,6 +309,11 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
   const [showDataDrawer, setShowDataDrawer] = useState<boolean>(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'downloaded'>('idle');
+  const [showSaveBar, setShowSaveBar] = useState<boolean>(false);
+  const [customChartTitle, setCustomChartTitle] = useState<string>('');
+  const [savingChart, setSavingChart] = useState<boolean>(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const chartAreaRef = useRef<HTMLDivElement>(null);
   const [chartWidth, setChartWidth] = useState<number>(920);
   const [hoveredGridRow, setHoveredGridRow] = useState<{
@@ -461,6 +473,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
             rows,
             colorField,
             binMs,
+            timeBucketSecs,
             topN,
             sortDir,
             applyGlobalFilters,
@@ -496,6 +509,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     chartType,
     shelvesSig,
     binMs,
+    timeBucketSecs,
     topN,
     sortDir,
     applyGlobalFilters,
@@ -660,6 +674,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     [columns, rows]
   );
 
+  const timeBucketShortLabel = timeBucketSecs < 60 ? `${timeBucketSecs}s` : `${Math.round(timeBucketSecs / 60)}m`;
+
   const showAxisScaleToggle = useMemo(() => {
     if (!result) return false;
     if (result.layout === 'horizontal-grid') {
@@ -680,6 +696,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
         .map((p) => {
           const def = ALL_FIELDS[p.id];
           if (!def) return p.id;
+          if (def.id === 'time_bucket') return `${def.label} (${timeBucketShortLabel})`;
           return def.kind === 'measure' && def.supportsAgg && p.agg
             ? `${p.agg.toUpperCase()} ${def.label}`
             : def.label;
@@ -691,7 +708,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     const cTxt = fmtPills(columns);
     const rTxt = fmtPills(rows);
     return `Columns: ${cTxt}  |  Rows: ${rTxt}${colorField ? `  ·  Color: ${ALL_FIELDS[colorField]?.label}` : ''}`;
-  }, [columns, rows, colorField]);
+  }, [columns, rows, colorField, timeBucketShortLabel]);
 
   const handleCopyPng = async () => {
     const res = await copyChartContainerAsPng(chartAreaRef.current, chartTitle, theme);
@@ -713,6 +730,46 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     a.download = `Perf-Delta_ChartStudio.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleSaveToCustomCharts = async () => {
+    if (!result || savingChart) return;
+    setSavingChart(true);
+    setSaveError(null);
+    setSaveMessage(null);
+    try {
+      const finalTitle = customChartTitle.trim() || chartTitle;
+      const res = await fetch('/api/diagnostic-charts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: currentRun.id,
+          chartType: 'chart-studio',
+          title: finalTitle,
+          scopeLabel: chartTitle,
+          config: {
+            axisScale,
+            timeBucketSecs,
+            binMs,
+            markType: chartType,
+          },
+          data: result,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.chart) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      onChartSaved?.(data.chart as SavedDiagnosticChart, data.showInReport !== false);
+      setShowSaveBar(false);
+      setCustomChartTitle('');
+      setSaveMessage(`Added "${finalTitle}" to Custom Charts`);
+      window.setTimeout(() => setSaveMessage(null), 5000);
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save chart.');
+    } finally {
+      setSavingChart(false);
+    }
   };
 
   const updateDimFilter = (dimId: string, next: DimFilterRule | null) => {
@@ -787,6 +844,22 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
             </select>
           )}
           <span>{def.label}</span>
+          {def.id === 'time_bucket' && (
+            <select
+              value={timeBucketSecs}
+              onChange={(e) => setTimeBucketSecs(Number(e.target.value))}
+              onClick={(e) => e.stopPropagation()}
+              className="rounded bg-[#0B0F19]/80 px-1 py-0.5 text-[10px] font-bold text-[#22D3EE] focus:outline-none"
+              title="Time bucket granularity"
+            >
+              <option value={5}>5s</option>
+              <option value={10}>10s</option>
+              <option value={15}>15s</option>
+              <option value={30}>30s</option>
+              <option value={60}>1m</option>
+              <option value={300}>5m</option>
+            </select>
+          )}
           {isFilterableDim && (
             <button
               type="button"
@@ -1483,7 +1556,6 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
               ? Math.max(1, Math.ceil(globalBandMax * 1.12))
               : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
           const multiPanel = band.panels.length > 1;
-          const chartHeight = bands.length > 1 ? 250 : 340;
 
           return (
             <div
@@ -1507,18 +1579,50 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
               >
                 {band.panels.map((panel, pIdx) => {
                   const showY = pIdx === 0 || axisScale === 'independent';
-                  const angleLabels = panel.rows.length > 6;
+                  const maxLabelChars = panel.rows.reduce(
+                    (m, r) => Math.max(m, Math.min(30, String(r.x || '').length)),
+                    5
+                  );
+                  const verticalLabels = panel.rows.length > 6 || maxLabelChars > 12;
+                  const xAxisHeight = verticalLabels
+                    ? Math.min(175, Math.max(48, Math.ceil(maxLabelChars * 5.8) + 14))
+                    : 34;
+                  const panelChartHeight = (bands.length > 1 ? 190 : 275) + xAxisHeight;
                   const commonX = (
                     <XAxis
                       dataKey="x"
-                      tick={{ fill: tickFill, fontSize: 9.5, fontFamily: 'JetBrains Mono, monospace' }}
-                      angle={angleLabels ? -32 : 0}
-                      textAnchor={angleLabels ? 'end' : 'middle'}
                       interval={panel.rows.length > 24 ? Math.floor(panel.rows.length / 12) : 0}
-                      height={angleLabels ? 82 : 34}
+                      height={xAxisHeight}
                       axisLine={{ stroke: gridStroke }}
                       tickLine={false}
-                      tickFormatter={(v) => (String(v).length > 30 ? `${String(v).slice(0, 28)}…` : String(v))}
+                      tick={
+                        verticalLabels
+                          ? (props: { x?: number; y?: number; payload?: { value?: string | number } }) => {
+                              const x = Number(props.x ?? 0);
+                              const y = Number(props.y ?? 0);
+                              const full = String(props.payload?.value ?? '');
+                              const display = full.length > 30 ? `${full.slice(0, 28)}…` : full;
+                              return (
+                                <g transform={`translate(${x},${y})`}>
+                                  <title>{full}</title>
+                                  <text
+                                    x={0}
+                                    y={0}
+                                    dx={-6}
+                                    dy={3}
+                                    textAnchor="end"
+                                    fill={tickFill}
+                                    fontSize={9.5}
+                                    fontFamily="JetBrains Mono, monospace"
+                                    transform="rotate(-90)"
+                                  >
+                                    {display}
+                                  </text>
+                                </g>
+                              );
+                            }
+                          : { fill: tickFill, fontSize: 9.5, fontFamily: 'JetBrains Mono, monospace' }
+                      }
                     />
                   );
                   const commonY = (
@@ -1548,6 +1652,11 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                       formatter={(val: number, name: string) => [fmtBarVal(Number(val), band.unit), name]}
                     />
                   );
+                  const nonEmptyPanelSeries = visibleSeries.filter((s) =>
+                    panel.rows.some((r) => Number(r[s.key] || 0) !== 0)
+                  );
+                  const panelSeries =
+                    nonEmptyPanelSeries.length > 0 ? nonEmptyPanelSeries : visibleSeries;
 
                   return (
                     <div
@@ -1566,18 +1675,18 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                           {panel.panelKey}
                         </div>
                       )}
-                      <div style={{ height: chartHeight }} className="w-full">
+                      <div style={{ height: panelChartHeight }} className="w-full">
                         <ResponsiveContainer width="100%" height="100%">
                           {result.mode === 'line' ? (
                             <LineChart
                               data={panel.rows}
-                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: angleLabels ? 16 : 6 }}
+                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}
                             >
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
                               {commonY}
                               {commonTooltip}
-                              {visibleSeries.map((s) => (
+                              {panelSeries.map((s) => (
                                 <Line
                                   key={s.key}
                                   type="monotone"
@@ -1593,13 +1702,13 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                           ) : result.mode === 'area' ? (
                             <AreaChart
                               data={panel.rows}
-                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: angleLabels ? 16 : 6 }}
+                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}
                             >
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
                               {commonY}
                               {commonTooltip}
-                              {visibleSeries.map((s) => (
+                              {panelSeries.map((s) => (
                                 <Area
                                   key={s.key}
                                   type="monotone"
@@ -1616,13 +1725,13 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                           ) : (
                             <BarChart
                               data={panel.rows}
-                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: angleLabels ? 16 : 6 }}
+                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}
                             >
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
                               {commonY}
                               {commonTooltip}
-                              {visibleSeries.map((s) => (
+                              {panelSeries.map((s) => (
                                 <Bar
                                   key={s.key}
                                   stackId={result.mode === 'stacked-bar' ? 'a' : undefined}
@@ -2191,9 +2300,26 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                   {chartTitle}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {result && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSaveError(null);
+                        setSaveMessage(null);
+                        if (!showSaveBar) setCustomChartTitle(chartTitle);
+                        setShowSaveBar((v) => !v);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                        showSaveBar
+                          ? 'border-[#10B981]/60 bg-[#10B981]/20 text-[#34D399]'
+                          : 'border-[#10B981]/45 bg-[#10B981]/12 text-[#34D399] hover:bg-[#10B981]/25'
+                      }`}
+                    >
+                      <PlusCircle className="h-3 w-3" />
+                      Add to Custom Charts
+                    </button>
                     <button
                       type="button"
                       onClick={handleCopyPng}
@@ -2235,6 +2361,65 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Inline Custom Title Save Bar */}
+            {showSaveBar && result && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveToCustomCharts();
+                }}
+                className="flex flex-wrap items-center gap-2 border-b border-[#1F2937] bg-[#0B0F19]/60 px-4 py-2.5 text-xs"
+              >
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#34D399]">
+                  Custom Title:
+                </span>
+                <input
+                  type="text"
+                  value={customChartTitle}
+                  onChange={(e) => setCustomChartTitle(e.target.value)}
+                  placeholder="Enter a custom chart title for Custom Charts & HTML Export..."
+                  autoFocus
+                  className="min-w-[260px] flex-1 rounded border border-[#374151] bg-[#111827] px-2.5 py-1 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#10B981] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={savingChart}
+                  className="inline-flex items-center gap-1 rounded border border-[#10B981]/50 bg-[#10B981]/20 px-3 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#10B981]/30 disabled:opacity-50"
+                >
+                  {savingChart ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                  Save to Custom Charts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSaveBar(false)}
+                  className="rounded border border-[#1F2937] bg-[#111827] px-2.5 py-1 text-[11px] text-[#9CA3AF] hover:text-[#F9FAFB]"
+                >
+                  Cancel
+                </button>
+                {saveError && (
+                  <span className="w-full text-[11px] text-[#FCA5A5]">{saveError}</span>
+                )}
+              </form>
+            )}
+
+            {saveMessage && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#10B981]/30 bg-[#10B981]/10 px-4 py-2 text-[11px] text-[#34D399]">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Check className="h-3.5 w-3.5" />
+                  {saveMessage}
+                </span>
+                {onOpenCustomCharts && (
+                  <button
+                    type="button"
+                    onClick={onOpenCustomCharts}
+                    className="rounded border border-[#10B981]/40 bg-[#0B0F19]/60 px-2 py-0.5 text-[10.5px] font-semibold text-[#34D399] hover:bg-[#10B981]/20"
+                  >
+                    View in Custom Charts →
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Clickable Legend Strip */}
             {result && result.series.length > 1 && (
