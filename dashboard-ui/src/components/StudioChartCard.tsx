@@ -68,6 +68,7 @@ export interface StudioQueryResult {
   isFacetTracks?: boolean;
   tracks?: HorizontalTrack[];
   gridRows?: HorizontalGridRow[];
+  xAxisLabel?: string;
   isFacetBands?: boolean;
   hasColPanes?: boolean;
   rowBands?: VerticalBand[];
@@ -273,9 +274,15 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
       }
       return mv;
     });
+    const allTracksSameUnit =
+      tracks.length > 1 && tracks.every((t) => t.unit === tracks[0].unit);
     const globalFacetMax = Math.max(...visibleTrackMaxes, 1);
     const trackCeilings = tracks.map((_, idx) =>
-      computeNiceCeiling(result.isFacetTracks && axisScale === 'shared' ? globalFacetMax : visibleTrackMaxes[idx])
+      computeNiceCeiling(
+        axisScale === 'shared' && (result.isFacetTracks || allTracksSameUnit)
+          ? globalFacetMax
+          : visibleTrackMaxes[idx]
+      )
     );
 
     const headerH = 30;
@@ -641,16 +648,18 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
   const renderVerticalCharts = () => {
     const bands = result.rowBands || [];
     if (bands.length === 0) return null;
+    const allBandsSameUnit = bands.length > 1 && bands.every((b) => b.unit === bands[0].unit);
     const globalBandMax = Math.max(...bands.map((b) => b.maxVal || 0), 1);
 
     return (
       <div className="space-y-3">
-        {bands.map((band) => {
-          const bandCeil =
-            result.isFacetBands && axisScale === 'shared'
-              ? Math.max(1, Math.ceil(globalBandMax * 1.12))
-              : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
+        {bands.map((band, bandIdx) => {
+          const shareAcrossBands = axisScale === 'shared' && (result.isFacetBands || allBandsSameUnit);
+          const bandCeil = shareAcrossBands
+            ? Math.max(1, Math.ceil(globalBandMax * 1.12))
+            : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
           const multiPanel = band.panels.length > 1;
+          const showXTitle = Boolean(result.xAxisLabel) && bandIdx === bands.length - 1;
 
           return (
             <div
@@ -675,9 +684,10 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                     5
                   );
                   const verticalLabels = panel.rows.length > 6 || maxLabelChars > 12;
-                  const xAxisHeight = verticalLabels
+                  const baseXAxisHeight = verticalLabels
                     ? Math.min(175, Math.max(48, Math.ceil(maxLabelChars * 5.8) + 14))
                     : 34;
+                  const xAxisHeight = baseXAxisHeight + (showXTitle ? 20 : 0);
                   const panelChartHeight = (bands.length > 1 ? 190 : 275) + xAxisHeight;
                   const commonX = (
                     <XAxis
@@ -686,6 +696,18 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                       height={xAxisHeight}
                       axisLine={{ stroke: gridStroke }}
                       tickLine={false}
+                      label={
+                        showXTitle
+                          ? {
+                              value: result.xAxisLabel,
+                              position: 'insideBottom',
+                              offset: -2,
+                              fill: mutedTextFill,
+                              fontSize: 10,
+                              fontWeight: 600,
+                            }
+                          : undefined
+                      }
                       tick={
                         verticalLabels
                           ? (props: { x?: number; y?: number; payload?: { value?: string | number } }) => {
@@ -719,7 +741,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                   const commonY = (
                     <YAxis
                       domain={
-                        axisScale === 'shared' && (multiPanel || result.isFacetBands)
+                        axisScale === 'shared' && (multiPanel || shareAcrossBands)
                           ? [0, bandCeil]
                           : [0, 'auto']
                       }
@@ -761,14 +783,14 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                       }
                     >
                       {multiPanel && (
-                        <div className={`mb-1 text-xs font-bold text-[#F9FAFB] ${showY ? 'pl-14' : 'pl-2'}`}>
+                        <div className={`mb-1 text-xs font-bold text-[#F9FAFB] ${showY ? 'pl-14' : 'pl-4'}`}>
                           {panel.panelKey}
                         </div>
                       )}
                       <div style={{ height: panelChartHeight }} className="w-full">
                         <ResponsiveContainer width="100%" height="100%">
                           {result.mode === 'line' ? (
-                            <LineChart data={panel.rows} margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}>
+                            <LineChart data={panel.rows} margin={{ top: 10, right: 16, left: showY ? 4 : 16, bottom: 8 }}>
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
                               {commonY}
@@ -787,7 +809,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                               ))}
                             </LineChart>
                           ) : result.mode === 'area' ? (
-                            <AreaChart data={panel.rows} margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}>
+                            <AreaChart data={panel.rows} margin={{ top: 10, right: 16, left: showY ? 4 : 16, bottom: 8 }}>
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
                               {commonY}
@@ -807,7 +829,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                               ))}
                             </AreaChart>
                           ) : (
-                            <BarChart data={panel.rows} margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}>
+                            <BarChart data={panel.rows} margin={{ top: 10, right: 16, left: showY ? 4 : 16, bottom: 8 }}>
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
                               {commonY}
@@ -874,7 +896,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
               )}
               <div className="h-[340px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ScatterChart margin={{ top: 14, right: 16, left: showY ? 8 : 2, bottom: 24 }}>
+                  <ScatterChart margin={{ top: 14, right: 16, left: showY ? 8 : 16, bottom: 24 }}>
                     <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" />
                     <XAxis
                       type="number"

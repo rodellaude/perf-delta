@@ -93,10 +93,19 @@ export interface SavedDiagnosticChart {
     legendBy?: LegendByMode;
     baselineRunIds?: string[];
     selectedApp?: string;
-    // chart-studio config fields
+    // chart-studio config fields (enables Edit in Chart Studio + Templates)
     axisScale?: 'shared' | 'independent';
     timeBucketSecs?: number;
     markType?: string;
+    columns?: { id: string; kind: 'dimension' | 'measure'; agg?: string }[];
+    rows?: { id: string; kind: 'dimension' | 'measure'; agg?: string }[];
+    filterFields?: string[];
+    colorField?: string | null;
+    dimFilters?: Record<string, { mode: 'include' | 'exclude'; values: string[] }>;
+    topN?: number;
+    sortDir?: 'desc' | 'asc' | 'label';
+    applyGlobalFilters?: boolean;
+    selectedRunIds?: string[];
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: DiagnosticHistogramPayload | any;

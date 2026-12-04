@@ -356,6 +356,7 @@ export const App: React.FC = () => {
   const [showCustomChartsInReport, setShowCustomChartsInReport] = useState<boolean>(
     Boolean(offlineData?.diagnostics?.enabled)
   );
+  const [editingStudioChart, setEditingStudioChart] = useState<SavedDiagnosticChart | null>(null);
 
   useEffect(() => {
     setDrilldownEndpoint(null);
@@ -840,7 +841,33 @@ export const App: React.FC = () => {
     });
     if (res.ok) {
       setCustomCharts((prev) => prev.filter((c) => c.chartId !== chartId));
+      setEditingStudioChart((cur) => (cur?.chartId === chartId ? null : cur));
     }
+  };
+
+  const handleRenameCustomChart = async (chartId: string, nextTitle: string) => {
+    const res = await fetch(`/api/diagnostic-charts/${encodeURIComponent(chartId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: nextTitle }),
+    });
+    if (res.ok) {
+      setCustomCharts((prev) =>
+        prev.map((c) => (c.chartId === chartId ? { ...c, title: nextTitle } : c))
+      );
+    }
+  };
+
+  const handleReorderCustomCharts = async (chartIds: string[]) => {
+    setCustomCharts((prev) => {
+      const byId = new Map(prev.map((c) => [c.chartId, c]));
+      return chartIds.map((id) => byId.get(id)).filter((c): c is SavedDiagnosticChart => Boolean(c));
+    });
+    await fetch('/api/diagnostic-charts/reorder', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId: rawSelectedRun.id, chartIds }),
+    });
   };
 
   const handleUpdateChartObservation = (
@@ -1261,7 +1288,13 @@ export const App: React.FC = () => {
                 onToggleShowInReport={handleToggleCustomChartsVisibility}
                 onDeleteChart={handleDeleteCustomChart}
                 onUpdateObservation={handleUpdateChartObservation}
-                onOpenBuilder={() => setActiveTab('diagnostics')}
+                onRenameChart={handleRenameCustomChart}
+                onReorderCharts={handleReorderCustomCharts}
+                onEditInStudio={(chart) => {
+                  setEditingStudioChart(chart);
+                  setActiveTab('chart-studio');
+                }}
+                onOpenBuilder={() => setActiveTab('chart-studio')}
               />
             )}
 
@@ -1280,17 +1313,24 @@ export const App: React.FC = () => {
               />
             )}
 
-            {/* TAB 6d: CHART STUDIO (Admin-only Tableau-style drag & drop playground) */}
+            {/* TAB 6d: CHART STUDIO (Admin Tableau-style Chart Workbench) */}
             {activeTab === 'chart-studio' && isAdmin && !isOffline && (
               <ChartStudioView
                 vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
                 currentRun={rawSelectedRun}
                 baselineRuns={rawBaselineRuns}
                 theme={theme}
+                editingChart={editingStudioChart}
                 onChartSaved={(chart, nextShow) => {
                   setCustomCharts((prev) => [...prev, chart]);
                   setShowCustomChartsInReport(nextShow);
                 }}
+                onChartUpdated={(updated) => {
+                  setCustomCharts((prev) =>
+                    prev.map((c) => (c.chartId === updated.chartId ? updated : c))
+                  );
+                }}
+                onCancelEdit={() => setEditingStudioChart(null)}
                 onOpenCustomCharts={() => setActiveTab('custom-charts')}
               />
             )}

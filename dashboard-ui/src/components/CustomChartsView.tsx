@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Check,
   Eye,
   EyeOff,
+  FlaskConical,
   Loader2,
   MessageSquarePlus,
   Pencil,
@@ -29,6 +33,9 @@ interface CustomChartsViewProps {
   onToggleShowInReport: (next: boolean) => Promise<void>;
   onDeleteChart: (chartId: string) => Promise<void>;
   onUpdateObservation: (chartId: string, obs: ChartObservationPayload | null) => void;
+  onEditInStudio?: (chart: SavedDiagnosticChart) => void;
+  onRenameChart?: (chartId: string, nextTitle: string) => Promise<void>;
+  onReorderCharts?: (chartIds: string[]) => Promise<void>;
   onOpenBuilder: () => void;
 }
 
@@ -310,12 +317,47 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
   onToggleShowInReport,
   onDeleteChart,
   onUpdateObservation,
+  onEditInStudio,
+  onRenameChart,
+  onReorderCharts,
   onOpenBuilder,
 }) => {
   const [toggling, setToggling] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [savingRename, setSavingRename] = useState<boolean>(false);
+  const [reordering, setReordering] = useState<boolean>(false);
   const currentLabel = shortRunCode(run);
   const rtSlaEnabled = run.sla.rtEnabled !== false;
+
+  const handleMove = async (index: number, dir: -1 | 1) => {
+    if (!onReorderCharts || reordering) return;
+    const target = index + dir;
+    if (target < 0 || target >= charts.length) return;
+    const ids = charts.map((c) => c.chartId);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(target, 0, moved);
+    setReordering(true);
+    try {
+      await onReorderCharts(ids);
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  const handleSaveRename = async (chartId: string) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed || !onRenameChart || savingRename) return;
+    setSavingRename(true);
+    try {
+      await onRenameChart(chartId, trimmed);
+      setRenamingId(null);
+      setRenameDraft('');
+    } finally {
+      setSavingRename(false);
+    }
+  };
 
   const handleToggle = async (next: boolean) => {
     setToggling(true);
@@ -419,44 +461,133 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {charts.map((chart) => {
+          {charts.map((chart, chartIdx) => {
+            const renderAdminActions = (includeEditInStudio: boolean) =>
+              isAdmin && !offlineMode ? (
+                <div className="inline-flex items-center gap-1">
+                  {charts.length > 1 && onReorderCharts && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={reordering || chartIdx === 0}
+                        onClick={() => handleMove(chartIdx, -1)}
+                        className="rounded border border-[#1F2937] bg-[#0B0F19] p-1 text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] disabled:opacity-35"
+                        title="Move chart up"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reordering || chartIdx === charts.length - 1}
+                        onClick={() => handleMove(chartIdx, 1)}
+                        className="rounded border border-[#1F2937] bg-[#0B0F19] p-1 text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] disabled:opacity-35"
+                        title="Move chart down"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                  {onRenameChart && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingId(chart.chartId);
+                        setRenameDraft(chart.title);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1 text-[10.5px] font-medium text-[#9CA3AF] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+                      title="Rename chart title"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Rename
+                    </button>
+                  )}
+                  {includeEditInStudio && onEditInStudio && (
+                    <button
+                      type="button"
+                      onClick={() => onEditInStudio(chart)}
+                      className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/12 px-2 py-1 text-[10.5px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25"
+                      title="Re-open in Chart Studio to modify shelves, filters, or granularity"
+                    >
+                      <FlaskConical className="h-3 w-3" />
+                      Edit in Studio
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={deletingId === chart.chartId}
+                    onClick={() => handleDelete(chart.chartId)}
+                    className="inline-flex items-center gap-1 rounded border border-[#EF4444]/35 bg-[#EF4444]/10 px-2 py-1 text-[10.5px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20 disabled:opacity-50 transition-colors"
+                    title="Delete this custom chart from the report"
+                  >
+                    {deletingId === chart.chartId ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3 w-3" />
+                    )}
+                    Delete
+                  </button>
+                </div>
+              ) : undefined;
+
+            const renameBar =
+              renamingId === chart.chartId && isAdmin && !offlineMode ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSaveRename(chart.chartId);
+                  }}
+                  className="no-print flex flex-wrap items-center gap-2 rounded-md border border-[#06B6D4]/40 bg-[#0B0F19] px-3 py-2 text-xs"
+                >
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#22D3EE]">
+                    Rename Title:
+                  </span>
+                  <input
+                    type="text"
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    autoFocus
+                    className="min-w-[240px] flex-1 rounded border border-[#374151] bg-[#111827] px-2.5 py-1 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingRename || !renameDraft.trim()}
+                    className="inline-flex items-center gap-1 rounded border border-[#10B981]/45 bg-[#10B981]/15 px-2.5 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#10B981]/25 disabled:opacity-45"
+                  >
+                    {savingRename ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenamingId(null)}
+                    className="rounded border border-[#1F2937] bg-[#111827] px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-[#F9FAFB]"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              ) : null;
+
             if (chart.chartType === 'chart-studio') {
               const studioData = chart.data as StudioQueryResult;
               return (
-                <StudioChartCard
-                  key={chart.chartId}
-                  result={studioData}
-                  title={chart.title}
-                  scopeBadge={chart.scopeLabel && chart.scopeLabel !== chart.title ? chart.scopeLabel : undefined}
-                  axisScale={chart.config?.axisScale || 'shared'}
-                  theme={theme}
-                  headerActions={
-                    isAdmin && !offlineMode ? (
-                      <button
-                        type="button"
-                        disabled={deletingId === chart.chartId}
-                        onClick={() => handleDelete(chart.chartId)}
-                        className="inline-flex items-center gap-1 rounded border border-[#EF4444]/35 bg-[#EF4444]/10 px-2 py-1 text-[10.5px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20 disabled:opacity-50 transition-colors"
-                        title="Delete this custom chart from the report"
-                      >
-                        {deletingId === chart.chartId ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3 w-3" />
-                        )}
-                        Delete
-                      </button>
-                    ) : undefined
-                  }
-                  footerContent={
-                    <ChartObservationPanel
-                      chart={chart}
-                      isAdmin={isAdmin}
-                      offlineMode={offlineMode}
-                      onUpdateObservation={onUpdateObservation}
-                    />
-                  }
-                />
+                <div key={chart.chartId} className="space-y-1.5">
+                  {renameBar}
+                  <StudioChartCard
+                    result={studioData}
+                    title={chart.title}
+                    scopeBadge={chart.scopeLabel && chart.scopeLabel !== chart.title ? chart.scopeLabel : undefined}
+                    axisScale={chart.config?.axisScale || 'shared'}
+                    theme={theme}
+                    headerActions={renderAdminActions(true)}
+                    footerContent={
+                      <ChartObservationPanel
+                        chart={chart}
+                        isAdmin={isAdmin}
+                        offlineMode={offlineMode}
+                        onUpdateObservation={onUpdateObservation}
+                      />
+                    }
+                  />
+                </div>
               );
             }
 
@@ -464,6 +595,7 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
             const apps: AppHistogramData[] = histData?.apps || [];
             return (
               <div key={chart.chartId} className="space-y-2">
+                {renameBar}
                 {apps.map((appData, idx) => (
                   <AppHistogramCard
                     key={`${chart.chartId}-${appData.appName}`}
@@ -484,24 +616,7 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
                         ? chart.scopeLabel
                         : undefined
                     }
-                    headerActions={
-                      isAdmin && !offlineMode && idx === 0 ? (
-                        <button
-                          type="button"
-                          disabled={deletingId === chart.chartId}
-                          onClick={() => handleDelete(chart.chartId)}
-                          className="inline-flex items-center gap-1 rounded border border-[#EF4444]/35 bg-[#EF4444]/10 px-2 py-1 text-[10.5px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20 disabled:opacity-50 transition-colors"
-                          title="Delete this custom chart from the report"
-                        >
-                          {deletingId === chart.chartId ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3 w-3" />
-                          )}
-                          Delete
-                        </button>
-                      ) : undefined
-                    }
+                    headerActions={idx === 0 ? renderAdminActions(false) : undefined}
                     footerContent={
                       idx === apps.length - 1 ? (
                         <ChartObservationPanel

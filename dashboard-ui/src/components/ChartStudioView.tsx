@@ -4,12 +4,14 @@ import {
   ArrowLeftRight,
   BarChart2,
   BarChart3,
+  Bookmark,
   Camera,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Code2,
+  Columns3,
   Download,
   Filter,
   FlaskConical,
@@ -17,8 +19,10 @@ import {
   Layers,
   LineChart as LineChartIcon,
   Loader2,
+  Palette,
   PlusCircle,
   RotateCcw,
+  Rows3,
   ScatterChart as ScatterChartIcon,
   Search,
   Sparkles,
@@ -71,6 +75,7 @@ const DIMENSIONS: FieldDef[] = [
   { id: 'response_code', label: 'HTTP Status', kind: 'dimension' },
   { id: 'success', label: 'Pass / Fail', kind: 'dimension' },
   { id: 'time_bucket', label: 'Time Bucket', kind: 'dimension' },
+  { id: 'elapsed_bucket', label: 'Elapsed Time', kind: 'dimension' },
   { id: 'rt_bin', label: 'Response Time Bin (ms)', kind: 'dimension' },
 ];
 
@@ -167,6 +172,7 @@ interface StudioQueryResult {
   tracks?: HorizontalTrack[];
   gridRows?: HorizontalGridRow[];
   // vertical-charts
+  xAxisLabel?: string;
   isFacetBands?: boolean;
   hasColPanes?: boolean;
   rowBands?: VerticalBand[];
@@ -176,12 +182,34 @@ interface StudioQueryResult {
   elapsedMs: number;
 }
 
+interface StudioTemplate {
+  templateId: string;
+  name: string;
+  config: {
+    markType?: StudioChartType;
+    axisScale?: 'shared' | 'independent';
+    timeBucketSecs?: number;
+    binMs?: number;
+    topN?: number;
+    sortDir?: 'desc' | 'asc' | 'label';
+    applyGlobalFilters?: boolean;
+    columns?: ShelfPill[];
+    rows?: ShelfPill[];
+    filterFields?: string[];
+    colorField?: string | null;
+    dimFilters?: Record<string, DimFilterRule>;
+  };
+}
+
 interface ChartStudioViewProps {
   vaultRuns: PerformanceTestRun[];
   currentRun: PerformanceTestRun;
   baselineRuns: PerformanceTestRun[];
   theme: 'dark' | 'light';
+  editingChart?: SavedDiagnosticChart | null;
   onChartSaved?: (chart: SavedDiagnosticChart, nextShowInReport: boolean) => void;
+  onChartUpdated?: (chart: SavedDiagnosticChart) => void;
+  onCancelEdit?: () => void;
   onOpenCustomCharts?: () => void;
 }
 
@@ -261,7 +289,10 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   currentRun,
   baselineRuns,
   theme,
+  editingChart,
   onChartSaved,
+  onChartUpdated,
+  onCancelEdit,
   onOpenCustomCharts,
 }) => {
   const [chartType, setChartType] = useState<StudioChartType>('grouped-bar');
@@ -314,6 +345,10 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   const [savingChart, setSavingChart] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<StudioTemplate[]>([]);
+  const [showSaveTemplate, setShowSaveTemplate] = useState<boolean>(false);
+  const [templateName, setTemplateName] = useState<string>('');
+  const [savingTemplate, setSavingTemplate] = useState<boolean>(false);
   const chartAreaRef = useRef<HTMLDivElement>(null);
   const [chartWidth, setChartWidth] = useState<number>(920);
   const [hoveredGridRow, setHoveredGridRow] = useState<{
@@ -364,6 +399,51 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
       setSelectedRunIds(globalRunIds);
     }
   }, [globalRunSig, globalRunIds, selectedRunIds.length]);
+
+  // Load saved reusable templates from DuckDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/chart-studio/templates')
+      .then((r) => r.json())
+      .then((d) => {
+        if (!cancelled && d.ok && Array.isArray(d.templates)) {
+          setTemplates(d.templates);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Hydrate shelves when opening a saved chart via "Edit in Chart Studio"
+  const hydratedEditIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!editingChart || hydratedEditIdRef.current === editingChart.chartId) return;
+    hydratedEditIdRef.current = editingChart.chartId;
+    const cfg = editingChart.config || {};
+    if (cfg.markType && ['grouped-bar', 'stacked-bar', 'line', 'area', 'scatter'].includes(cfg.markType)) {
+      setChartType(cfg.markType as StudioChartType);
+    }
+    if (cfg.axisScale === 'shared' || cfg.axisScale === 'independent') setAxisScale(cfg.axisScale);
+    if (typeof cfg.timeBucketSecs === 'number') setTimeBucketSecs(cfg.timeBucketSecs);
+    if (typeof cfg.binMs === 'number') setBinMs(cfg.binMs);
+    if (typeof cfg.topN === 'number') setTopN(cfg.topN);
+    if (cfg.sortDir === 'desc' || cfg.sortDir === 'asc' || cfg.sortDir === 'label') setSortDir(cfg.sortDir);
+    if (typeof cfg.applyGlobalFilters === 'boolean') setApplyGlobalFilters(cfg.applyGlobalFilters);
+    if (Array.isArray(cfg.columns) && cfg.columns.length > 0) setColumns(cfg.columns as ShelfPill[]);
+    if (Array.isArray(cfg.rows) && cfg.rows.length > 0) setRows(cfg.rows as ShelfPill[]);
+    if (Array.isArray(cfg.filterFields)) setFilterFields(cfg.filterFields);
+    if (cfg.colorField !== undefined) setColorField(cfg.colorField ?? null);
+    if (cfg.dimFilters && typeof cfg.dimFilters === 'object') setDimFilters(cfg.dimFilters);
+    if (Array.isArray(cfg.selectedRunIds) && cfg.selectedRunIds.length > 0) {
+      setSelectedRunIds(cfg.selectedRunIds);
+    }
+    setCustomChartTitle(editingChart.title || '');
+    setShowSaveBar(true);
+    setSaveMessage(null);
+    setSaveError(null);
+  }, [editingChart]);
 
   // Close inline pill filter popover on outside click or Escape
   useEffect(() => {
@@ -515,6 +595,22 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     applyGlobalFilters,
   ]);
 
+  const pickNextUnusedAgg = (def: FieldDef, existing: ShelfPill[], preferred?: StudioAgg): StudioAgg | null => {
+    const used = new Set(
+      existing
+        .filter((p) => p.kind === 'measure' && p.id === def.id)
+        .map((p) => p.agg || def.defaultAgg || 'avg')
+    );
+    const defaultAgg = preferred || def.defaultAgg || 'avg';
+    if (!used.has(defaultAgg)) return defaultAgg;
+    if (!def.supportsAgg) return null;
+    const order: StudioAgg[] =
+      def.defaultAgg === 'p95'
+        ? ['p95', 'p50', 'avg', 'p90', 'p99', 'max', 'min', 'sum', 'count']
+        : ['avg', 'p95', 'max', 'p50', 'p90', 'p99', 'min', 'sum', 'count'];
+    return order.find((a) => !used.has(a)) ?? null;
+  };
+
   const addPillToShelf = (shelf: 'columns' | 'rows' | 'filters' | 'color', fieldId: string) => {
     const def = ALL_FIELDS[fieldId];
     if (!def) return;
@@ -560,12 +656,9 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
         setError(`${shelf === 'columns' ? 'Columns' : 'Rows'} supports up to 3 Measures.`);
         return prev;
       }
-      const defaultAgg = def.defaultAgg || 'avg';
-      // Allow same measure with different agg, or skip exact duplicate
-      if (prev.some((p) => p.kind === 'measure' && p.id === fieldId && (p.agg || 'avg') === defaultAgg)) {
-        return prev;
-      }
-      return [...prev, { id: fieldId, kind: 'measure', agg: defaultAgg }];
+      const nextAgg = pickNextUnusedAgg(def, prev);
+      if (!nextAgg) return prev;
+      return [...prev, { id: fieldId, kind: 'measure', agg: nextAgg }];
     });
   };
 
@@ -595,6 +688,62 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   const handleDrop = (shelf: 'columns' | 'rows' | 'filters' | 'color', e: React.DragEvent) => {
     e.preventDefault();
     setDragOverShelf(null);
+
+    // Check if dragging an existing pill from another shelf (Tableau cross-shelf drag!)
+    const rawPill = e.dataTransfer.getData('application/x-studio-pill');
+    if (rawPill) {
+      try {
+        const moved = JSON.parse(rawPill) as {
+          sourceShelf: 'columns' | 'rows' | 'filters' | 'color';
+          idx: number;
+          fieldId: string;
+          agg?: StudioAgg;
+        };
+        if (moved.sourceShelf === shelf) return;
+        const def = ALL_FIELDS[moved.fieldId];
+        if (!def) return;
+        if (shelf === 'color' && def.kind !== 'dimension') {
+          setError('Color / Legend requires a Dimension (blue pill).');
+          return;
+        }
+        if (shelf === 'filters' && (def.kind !== 'dimension' || !FILTERABLE_DIM_IDS.has(moved.fieldId))) {
+          setError('Filters accepts categorical Dimensions (Test ID, Application, Scenario, Transaction, HTTP Status, Pass / Fail).');
+          return;
+        }
+        // Remove from source shelf
+        if (moved.sourceShelf === 'columns') {
+          setColumns((prev) => prev.filter((_, i) => i !== moved.idx));
+        } else if (moved.sourceShelf === 'rows') {
+          setRows((prev) => prev.filter((_, i) => i !== moved.idx));
+        } else if (moved.sourceShelf === 'filters') {
+          setFilterFields((prev) => prev.filter((id) => id !== moved.fieldId));
+        } else if (moved.sourceShelf === 'color') {
+          setColorField(null);
+        }
+        // Add to target shelf (preserving measure agg if present)
+        if (shelf === 'columns' || shelf === 'rows') {
+          const setter = shelf === 'columns' ? setColumns : setRows;
+          setter((prev) => {
+            if (def.kind === 'dimension') {
+              if (prev.some((p) => p.kind === 'dimension' && p.id === moved.fieldId)) return prev;
+              if (prev.filter((p) => p.kind === 'dimension').length >= 3) return prev;
+              return [...prev, { id: moved.fieldId, kind: 'dimension' }];
+            }
+            if (prev.filter((p) => p.kind === 'measure').length >= 3) return prev;
+            const nextAgg = pickNextUnusedAgg(def, prev, moved.agg);
+            if (!nextAgg) return prev;
+            return [...prev, { id: moved.fieldId, kind: 'measure', agg: nextAgg }];
+          });
+        } else {
+          addPillToShelf(shelf, moved.fieldId);
+        }
+        setError(null);
+        return;
+      } catch {
+        // fall through to standard data-pane drop
+      }
+    }
+
     const fieldId = e.dataTransfer.getData('text/plain');
     if (fieldId) addPillToShelf(shelf, fieldId);
   };
@@ -679,12 +828,12 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   const showAxisScaleToggle = useMemo(() => {
     if (!result) return false;
     if (result.layout === 'horizontal-grid') {
-      return Boolean(result.isFacetTracks && (result.tracks?.length || 0) > 1);
+      return (result.tracks?.length || 0) > 1;
     }
     if (result.layout === 'vertical-charts') {
-      return Boolean(
-        (result.isFacetBands && (result.rowBands?.length || 0) > 1) ||
-          (result.hasColPanes && (result.rowBands?.[0]?.panels?.length || 0) > 1)
+      return (
+        (result.rowBands?.length || 0) > 1 ||
+        (result.rowBands?.[0]?.panels?.length || 0) > 1
       );
     }
     return false;
@@ -696,7 +845,9 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
         .map((p) => {
           const def = ALL_FIELDS[p.id];
           if (!def) return p.id;
-          if (def.id === 'time_bucket') return `${def.label} (${timeBucketShortLabel})`;
+          if (def.id === 'time_bucket' || def.id === 'elapsed_bucket') {
+            return `${def.label} (${timeBucketShortLabel})`;
+          }
           return def.kind === 'measure' && def.supportsAgg && p.agg
             ? `${p.agg.toUpperCase()} ${def.label}`
             : def.label;
@@ -732,27 +883,42 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleSaveToCustomCharts = async () => {
+  const buildCurrentStudioConfig = () => ({
+    axisScale,
+    timeBucketSecs,
+    binMs,
+    markType: chartType,
+    columns,
+    rows,
+    filterFields,
+    colorField,
+    dimFilters,
+    topN,
+    sortDir,
+    applyGlobalFilters,
+    selectedRunIds,
+  });
+
+  const handleSaveToCustomCharts = async (asNew = false) => {
     if (!result || savingChart) return;
     setSavingChart(true);
     setSaveError(null);
     setSaveMessage(null);
+    const isUpdating = Boolean(editingChart && !asNew);
     try {
       const finalTitle = customChartTitle.trim() || chartTitle;
-      const res = await fetch('/api/diagnostic-charts', {
-        method: 'POST',
+      const endpoint = isUpdating
+        ? `/api/diagnostic-charts/${encodeURIComponent(editingChart!.chartId)}`
+        : '/api/diagnostic-charts';
+      const res = await fetch(endpoint, {
+        method: isUpdating ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           runId: currentRun.id,
           chartType: 'chart-studio',
           title: finalTitle,
           scopeLabel: chartTitle,
-          config: {
-            axisScale,
-            timeBucketSecs,
-            binMs,
-            markType: chartType,
-          },
+          config: buildCurrentStudioConfig(),
           data: result,
         }),
       });
@@ -760,15 +926,89 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
       if (!res.ok || !data.ok || !data.chart) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      onChartSaved?.(data.chart as SavedDiagnosticChart, data.showInReport !== false);
+      if (isUpdating) {
+        onChartUpdated?.(data.chart as SavedDiagnosticChart);
+        onCancelEdit?.();
+        setSaveMessage(`Updated "${finalTitle}" in Custom Charts`);
+      } else {
+        onChartSaved?.(data.chart as SavedDiagnosticChart, data.showInReport !== false);
+        setSaveMessage(`Added "${finalTitle}" to Custom Charts`);
+      }
       setShowSaveBar(false);
       setCustomChartTitle('');
-      setSaveMessage(`Added "${finalTitle}" to Custom Charts`);
       window.setTimeout(() => setSaveMessage(null), 5000);
     } catch (err: unknown) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save chart.');
     } finally {
       setSavingChart(false);
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    const name = templateName.trim();
+    if (!name || savingTemplate) return;
+    setSavingTemplate(true);
+    try {
+      const res = await fetch('/api/chart-studio/templates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          config: {
+            markType: chartType,
+            axisScale,
+            timeBucketSecs,
+            binMs,
+            topN,
+            sortDir,
+            applyGlobalFilters,
+            columns,
+            rows,
+            filterFields,
+            colorField,
+            dimFilters,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.template) {
+        setTemplates((prev) => [data.template as StudioTemplate, ...prev]);
+        setTemplateName('');
+        setShowSaveTemplate(false);
+      }
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const applyTemplate = (tpl: StudioTemplate) => {
+    const c = tpl.config || {};
+    setError(null);
+    setOpenFilterKey(null);
+    if (c.markType) setChartType(c.markType);
+    if (c.axisScale) setAxisScale(c.axisScale);
+    if (typeof c.timeBucketSecs === 'number') setTimeBucketSecs(c.timeBucketSecs);
+    if (typeof c.binMs === 'number') setBinMs(c.binMs);
+    if (typeof c.topN === 'number') setTopN(c.topN);
+    if (c.sortDir) setSortDir(c.sortDir);
+    if (typeof c.applyGlobalFilters === 'boolean') setApplyGlobalFilters(c.applyGlobalFilters);
+    if (Array.isArray(c.columns)) setColumns(c.columns);
+    if (Array.isArray(c.rows)) setRows(c.rows);
+    setFilterFields(Array.isArray(c.filterFields) ? c.filterFields : []);
+    setColorField(c.colorField ?? null);
+    setDimFilters(c.dimFilters && typeof c.dimFilters === 'object' ? c.dimFilters : {});
+  };
+
+  const handleDeleteTemplate = async (templateId: string) => {
+    try {
+      const res = await fetch(`/api/chart-studio/templates/${encodeURIComponent(templateId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setTemplates((prev) => prev.filter((t) => t.templateId !== templateId));
+      }
+    } catch {
+      // ignore
     }
   };
 
@@ -814,7 +1054,16 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     return (
       <div key={filterKey} className="relative inline-flex items-center">
         <div
-          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold ${
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData(
+              'application/x-studio-pill',
+              JSON.stringify({ sourceShelf: shelf, idx, fieldId: pill.id, agg: pill.agg })
+            );
+            e.dataTransfer.setData('text/plain', pill.id);
+            e.dataTransfer.effectAllowed = 'move';
+          }}
+          className={`inline-flex cursor-grab active:cursor-grabbing items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold ${
             def.kind === 'dimension'
               ? 'border-[#06B6D4]/45 bg-[#06B6D4]/15 text-[#22D3EE]'
               : 'border-[#10B981]/45 bg-[#10B981]/15 text-[#34D399]'
@@ -844,7 +1093,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
             </select>
           )}
           <span>{def.label}</span>
-          {def.id === 'time_bucket' && (
+          {(def.id === 'time_bucket' || def.id === 'elapsed_bucket') && (
             <select
               value={timeBucketSecs}
               onChange={(e) => setTimeBucketSecs(Number(e.target.value))}
@@ -1123,9 +1372,15 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
       }
       return mv;
     });
+    const allTracksSameUnit =
+      tracks.length > 1 && tracks.every((t) => t.unit === tracks[0].unit);
     const globalFacetMax = Math.max(...visibleTrackMaxes, 1);
     const trackCeilings = tracks.map((_, idx) =>
-      computeNiceCeiling(result.isFacetTracks && axisScale === 'shared' ? globalFacetMax : visibleTrackMaxes[idx])
+      computeNiceCeiling(
+        axisScale === 'shared' && (result.isFacetTracks || allTracksSameUnit)
+          ? globalFacetMax
+          : visibleTrackMaxes[idx]
+      )
     );
 
     // Row geometry
@@ -1545,17 +1800,19 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     const bands = result.rowBands || [];
     if (bands.length === 0) return null;
 
-    // Global ceiling when facet bands share Y scale
+    // Global ceiling when facet bands or same-unit measure bands share Y scale
+    const allBandsSameUnit = bands.length > 1 && bands.every((b) => b.unit === bands[0].unit);
     const globalBandMax = Math.max(...bands.map((b) => b.maxVal || 0), 1);
 
     return (
       <div className="space-y-3">
-        {bands.map((band) => {
-          const bandCeil =
-            result.isFacetBands && axisScale === 'shared'
-              ? Math.max(1, Math.ceil(globalBandMax * 1.12))
-              : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
+        {bands.map((band, bandIdx) => {
+          const shareAcrossBands = axisScale === 'shared' && (result.isFacetBands || allBandsSameUnit);
+          const bandCeil = shareAcrossBands
+            ? Math.max(1, Math.ceil(globalBandMax * 1.12))
+            : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
           const multiPanel = band.panels.length > 1;
+          const showXTitle = Boolean(result.xAxisLabel) && bandIdx === bands.length - 1;
 
           return (
             <div
@@ -1584,9 +1841,10 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                     5
                   );
                   const verticalLabels = panel.rows.length > 6 || maxLabelChars > 12;
-                  const xAxisHeight = verticalLabels
+                  const baseXAxisHeight = verticalLabels
                     ? Math.min(175, Math.max(48, Math.ceil(maxLabelChars * 5.8) + 14))
                     : 34;
+                  const xAxisHeight = baseXAxisHeight + (showXTitle ? 20 : 0);
                   const panelChartHeight = (bands.length > 1 ? 190 : 275) + xAxisHeight;
                   const commonX = (
                     <XAxis
@@ -1595,6 +1853,18 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                       height={xAxisHeight}
                       axisLine={{ stroke: gridStroke }}
                       tickLine={false}
+                      label={
+                        showXTitle
+                          ? {
+                              value: result.xAxisLabel,
+                              position: 'insideBottom',
+                              offset: -2,
+                              fill: mutedTextFill,
+                              fontSize: 10,
+                              fontWeight: 600,
+                            }
+                          : undefined
+                      }
                       tick={
                         verticalLabels
                           ? (props: { x?: number; y?: number; payload?: { value?: string | number } }) => {
@@ -1628,7 +1898,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                   const commonY = (
                     <YAxis
                       domain={
-                        axisScale === 'shared' && (multiPanel || result.isFacetBands)
+                        axisScale === 'shared' && (multiPanel || shareAcrossBands)
                           ? [0, bandCeil]
                           : [0, 'auto']
                       }
@@ -1671,7 +1941,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                       }
                     >
                       {multiPanel && (
-                        <div className={`mb-1 text-xs font-bold text-[#F9FAFB] ${showY ? 'pl-14' : 'pl-2'}`}>
+                        <div className={`mb-1 text-xs font-bold text-[#F9FAFB] ${showY ? 'pl-14' : 'pl-4'}`}>
                           {panel.panelKey}
                         </div>
                       )}
@@ -1680,7 +1950,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                           {result.mode === 'line' ? (
                             <LineChart
                               data={panel.rows}
-                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}
+                              margin={{ top: 10, right: 16, left: showY ? 4 : 16, bottom: 8 }}
                             >
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
@@ -1702,7 +1972,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                           ) : result.mode === 'area' ? (
                             <AreaChart
                               data={panel.rows}
-                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}
+                              margin={{ top: 10, right: 16, left: showY ? 4 : 16, bottom: 8 }}
                             >
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
@@ -1725,7 +1995,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                           ) : (
                             <BarChart
                               data={panel.rows}
-                              margin={{ top: 10, right: 16, left: showY ? 4 : 2, bottom: 8 }}
+                              margin={{ top: 10, right: 16, left: showY ? 4 : 16, bottom: 8 }}
                             >
                               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                               {commonX}
@@ -1799,7 +2069,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
               )}
               <div className="h-[340px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ScatterChart margin={{ top: 14, right: 16, left: showY ? 8 : 2, bottom: 24 }}>
+                  <ScatterChart margin={{ top: 14, right: 16, left: showY ? 8 : 16, bottom: 24 }}>
                     <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" />
                     <XAxis
                       type="number"
@@ -1867,22 +2137,45 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Studio Header + Marks + Test IDs + Recipes */}
+      {/* Editing Saved Chart Banner */}
+      {editingChart && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#06B6D4]/45 bg-[#06B6D4]/12 px-3.5 py-2 text-xs text-[#E0F2FE]">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 text-[#22D3EE]" />
+            <span>
+              Editing saved chart: <strong>{editingChart.title}</strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              hydratedEditIdRef.current = null;
+              setShowSaveBar(false);
+              onCancelEdit?.();
+            }}
+            className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[11px] text-[#9CA3AF] hover:text-[#F9FAFB]"
+          >
+            Exit Edit Mode
+          </button>
+        </div>
+      )}
+
+      {/* Studio Header + Marks + Test IDs + Recipes & Templates */}
       <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <FlaskConical className="h-4 w-4 text-[#A855F7]" />
+            <FlaskConical className="h-4 w-4 text-[#06B6D4]" />
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
-              Chart Studio — Tableau-Style DuckDB Playground
+              Chart Studio — Tableau-Style Chart Workbench
             </h2>
-            <span className="rounded border border-[#A855F7]/40 bg-[#A855F7]/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-[#C084FC]">
-              Lab · Admin Only
+            <span className="rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-[#22D3EE]">
+              Admin
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-              Starter Recipes:
+              Recipes:
             </span>
             <button
               type="button"
@@ -1919,8 +2212,85 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
             >
               Bytes vs RT
             </button>
+            <button
+              type="button"
+              onClick={() => setShowSaveTemplate((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/12 px-2 py-0.5 font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25"
+              title="Save current shelves & options as a reusable template"
+            >
+              <Bookmark className="h-3 w-3" />
+              Save Template
+            </button>
           </div>
         </div>
+
+        {/* Inline Save Template Form & Saved Templates Strip */}
+        {(showSaveTemplate || templates.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-[#1F2937]/70 pt-2 text-[11px]">
+            {showSaveTemplate && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveTemplate();
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={templateName}
+                  onChange={(e) => setTemplateName(e.target.value)}
+                  placeholder="Template name (e.g. Peak Overlay TPS)..."
+                  autoFocus
+                  className="w-[220px] rounded border border-[#374151] bg-[#0B0F19] px-2 py-0.5 text-[11px] text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={savingTemplate || !templateName.trim()}
+                  className="rounded border border-[#10B981]/45 bg-[#10B981]/15 px-2 py-0.5 font-semibold text-[#34D399] hover:bg-[#10B981]/25 disabled:opacity-45"
+                >
+                  {savingTemplate ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSaveTemplate(false)}
+                  className="text-[#9CA3AF] hover:text-[#F9FAFB]"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
+            {templates.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#22D3EE]">
+                  Saved Templates:
+                </span>
+                {templates.map((tpl) => (
+                  <span
+                    key={tpl.templateId}
+                    className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/35 bg-[#06B6D4]/10 pl-2 pr-1 py-0.5 text-[10.5px] font-medium text-[#E0F2FE]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => applyTemplate(tpl)}
+                      className="hover:text-[#22D3EE]"
+                      title={`Apply template "${tpl.name}"`}
+                    >
+                      {tpl.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTemplate(tpl.templateId)}
+                      className="rounded p-0.5 text-[#9CA3AF] hover:bg-black/25 hover:text-[#FCA5A5]"
+                      title="Delete template"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Marks + Axis Scale + Test IDs + Query Options */}
         <div className="flex flex-wrap items-center gap-3 border-t border-[#1F2937]/80 pt-2.5 text-xs">
@@ -2171,7 +2541,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
           {/* 3 Clean Tableau Shelves: Columns, Rows, Color */}
           <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-3 space-y-2">
             <div className="flex items-center gap-2">
-              <span className="w-[70px] shrink-0 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              <span className="inline-flex w-[78px] shrink-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                <Columns3 className="h-3.5 w-3.5 text-[#22D3EE]" />
                 Columns
               </span>
               {renderMultiShelf(
@@ -2182,7 +2553,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="w-[70px] shrink-0 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              <span className="inline-flex w-[78px] shrink-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                <Rows3 className="h-3.5 w-3.5 text-[#34D399]" />
                 Rows
               </span>
               {renderMultiShelf(
@@ -2193,8 +2565,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="inline-flex w-[70px] shrink-0 items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-                <Filter className="h-3 w-3 text-[#F59E0B]" />
+              <span className="inline-flex w-[78px] shrink-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                <Filter className="h-3.5 w-3.5 text-[#F59E0B]" />
                 Filters
               </span>
               <div
@@ -2229,7 +2601,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <div className="flex flex-1 min-w-[240px] items-center gap-2">
-                <span className="w-[70px] shrink-0 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                <span className="inline-flex w-[78px] shrink-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                  <Palette className="h-3.5 w-3.5 text-[#C084FC]" />
                   Color
                 </span>
                 <div
@@ -2388,8 +2761,18 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                   className="inline-flex items-center gap-1 rounded border border-[#10B981]/50 bg-[#10B981]/20 px-3 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#10B981]/30 disabled:opacity-50"
                 >
                   {savingChart ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-                  Save to Custom Charts
+                  {editingChart ? 'Update Saved Chart' : 'Save to Custom Charts'}
                 </button>
+                {editingChart && (
+                  <button
+                    type="button"
+                    disabled={savingChart}
+                    onClick={() => handleSaveToCustomCharts(true)}
+                    className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/45 bg-[#06B6D4]/15 px-2.5 py-1 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25 disabled:opacity-50"
+                  >
+                    Save as New
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowSaveBar(false)}

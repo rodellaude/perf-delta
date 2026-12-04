@@ -2098,6 +2098,15 @@ async function ensureDiagnosticChartsTables(conn) {
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  await conn.run(`
+    CREATE TABLE IF NOT EXISTS chart_studio_templates (
+      template_id VARCHAR PRIMARY KEY,
+      name VARCHAR NOT NULL,
+      config_json VARCHAR NOT NULL,
+      created_by VARCHAR,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
 }
 
 function stripAiReasoningBlocks(raw) {
@@ -2355,6 +2364,217 @@ app.delete('/api/diagnostic-charts/:chartId', requireAdmin, async (req, res) => 
   } catch (err) {
     console.error('[dashboard-api] Delete diagnostic chart failed:', err.message);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to delete custom chart.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.put('/api/diagnostic-charts/reorder', requireAdmin, async (req, res) => {
+  const runId = String(req.body?.runId || '').trim();
+  const chartIds = Array.isArray(req.body?.chartIds)
+    ? req.body.chartIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  if (!runId || chartIds.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Missing runId or chartIds.' });
+  }
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const esc = (v) => String(v ?? '').replace(/'/g, "''");
+    for (let i = 0; i < chartIds.length; i++) {
+      await conn.run(`
+        UPDATE diagnostic_charts
+        SET sort_order = ${i}, updated_at = CURRENT_TIMESTAMP
+        WHERE chart_id = '${esc(chartIds[i])}' AND run_id = '${esc(runId)}'
+      `);
+    }
+    await conn.run('CHECKPOINT;');
+    return res.json({ ok: true, runId, chartIds });
+  } catch (err) {
+    console.error('[dashboard-api] Reorder diagnostic charts failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to reorder charts.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.put('/api/diagnostic-charts/:chartId', requireAdmin, async (req, res) => {
+  const chartId = String(req.params.chartId || '').trim();
+  if (!chartId) return res.status(400).json({ ok: false, error: 'Missing chartId.' });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  const body = req.body || {};
+  const sets = [];
+  const esc = (v) => String(v ?? '').replace(/'/g, "''");
+  if (typeof body.title === 'string' && body.title.trim()) {
+    sets.push(`title = '${esc(body.title.trim())}'`);
+  }
+  if (typeof body.scopeLabel === 'string') {
+    sets.push(`scope_label = '${esc(body.scopeLabel.trim())}'`);
+  }
+  if (body.config !== undefined) {
+    sets.push(`config_json = '${esc(JSON.stringify(body.config))}'`);
+  }
+  if (body.data !== undefined) {
+    sets.push(`data_json = '${esc(JSON.stringify(body.data))}'`);
+  }
+  if (sets.length === 0) {
+    return res.status(400).json({ ok: false, error: 'No fields to update.' });
+  }
+  sets.push('updated_at = CURRENT_TIMESTAMP');
+
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    await conn.run(`UPDATE diagnostic_charts SET ${sets.join(', ')} WHERE chart_id = '${esc(chartId)}'`);
+    await conn.run('CHECKPOINT;');
+    const rows = await queryAll(
+      conn,
+      `SELECT chart_id, run_id, chart_type, title, scope_label, config_json, data_json, observation_json, created_by, created_at, updated_at
+       FROM diagnostic_charts WHERE chart_id = '${esc(chartId)}' LIMIT 1`
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, error: 'Chart not found.' });
+    }
+    const r = rows[0];
+    return res.json({
+      ok: true,
+      chart: {
+        chartId: String(r.chart_id),
+        runId: String(r.run_id),
+        chartType: String(r.chart_type || 'histogram'),
+        title: String(r.title || 'Custom Chart'),
+        scopeLabel: String(r.scope_label || 'All Applications'),
+        config: JSON.parse(String(r.config_json || '{}')),
+        data: JSON.parse(String(r.data_json || '{}')),
+        observation: r.observation_json ? JSON.parse(String(r.observation_json)) : null,
+        createdBy: String(r.created_by || 'admin'),
+        createdAt: toIso(r.created_at),
+        updatedAt: toIso(r.updated_at),
+      },
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Update diagnostic chart failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to update chart.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.get('/api/chart-studio/templates', requireAdmin, async (_req, res) => {
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.json({ ok: true, templates: [] });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    conn = await instance.connect();
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    if (!tbls.includes('chart_studio_templates')) {
+      return res.json({ ok: true, templates: [] });
+    }
+    const rows = await queryAll(
+      conn,
+      'SELECT template_id, name, config_json, created_by, created_at FROM chart_studio_templates ORDER BY created_at DESC'
+    );
+    return res.json({
+      ok: true,
+      templates: rows.map((r) => ({
+        templateId: String(r.template_id),
+        name: String(r.name || 'Untitled Template'),
+        config: JSON.parse(String(r.config_json || '{}')),
+        createdBy: String(r.created_by || 'admin'),
+        createdAt: toIso(r.created_at),
+      })),
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Read chart_studio_templates failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to read templates.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.post('/api/chart-studio/templates', requireAdmin, async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const config = req.body?.config;
+  if (!name || !config || typeof config !== 'object') {
+    return res.status(400).json({ ok: false, error: 'Missing template name or config.' });
+  }
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  const templateId = `tpl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const esc = (v) => String(v ?? '').replace(/'/g, "''");
+    await conn.run(`
+      INSERT INTO chart_studio_templates (template_id, name, config_json, created_by, created_at)
+      VALUES ('${esc(templateId)}', '${esc(name)}', '${esc(JSON.stringify(config))}', '${esc(req.adminUser || 'admin')}', CURRENT_TIMESTAMP)
+    `);
+    await conn.run('CHECKPOINT;');
+    return res.json({
+      ok: true,
+      template: {
+        templateId,
+        name,
+        config,
+        createdBy: String(req.adminUser || 'admin'),
+        createdAt: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Save chart_studio_template failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to save template.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.delete('/api/chart-studio/templates/:templateId', requireAdmin, async (req, res) => {
+  const templateId = String(req.params.templateId || '').trim();
+  if (!templateId) return res.status(400).json({ ok: false, error: 'Missing templateId.' });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const esc = (v) => String(v ?? '').replace(/'/g, "''");
+    await conn.run(`DELETE FROM chart_studio_templates WHERE template_id = '${esc(templateId)}'`);
+    await conn.run('CHECKPOINT;');
+    return res.json({ ok: true, deletedTemplateId: templateId });
+  } catch (err) {
+    console.error('[dashboard-api] Delete chart_studio_template failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to delete template.' });
   } finally {
     if (conn) conn.closeSync();
     if (instance) instance.closeSync();
@@ -2716,10 +2936,12 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     'response_code',
     'success',
     'time_bucket',
+    'elapsed_bucket',
     'rt_bin',
   ]);
   const MEASURE_IDS = new Set([
     'tx_count',
+    'tps',
     'elapsed',
     'error_rate',
     'error_count',
@@ -2742,10 +2964,12 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     response_code: 'HTTP Status',
     success: 'Pass / Fail',
     time_bucket: `Time (${timeBucketLabel})`,
+    elapsed_bucket: `Elapsed (${timeBucketLabel})`,
     rt_bin: 'RT Bin (ms)',
   };
   const MEASURE_META = {
     tx_count: { label: 'Transaction Count', unit: 'tx', supportsAgg: false },
+    tps: { label: 'Throughput', unit: 'TPS', supportsAgg: false },
     elapsed: { label: 'Response Time', unit: 'ms', supportsAgg: true },
     error_rate: { label: 'Error Rate', unit: '%', supportsAgg: false },
     error_count: { label: 'Error Count', unit: 'err', supportsAgg: false },
@@ -2830,8 +3054,14 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
         : "'N/A'",
       success: `CASE WHEN (${isPassExpr}) THEN 'Pass' ELSE 'Fail' END`,
       time_bucket: `CAST(FLOOR(epoch(timestamp) / ${timeBucketSecs}) * ${timeBucketSecs} AS BIGINT)`,
+      elapsed_bucket: `CAST(FLOOR(GREATEST(epoch(timestamp) - _run_start_ep, 0) / ${timeBucketSecs}) * ${timeBucketSecs} AS BIGINT)`,
       rt_bin: `CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT)`,
     };
+
+    const hasTimeDim = [...colShelf.dims, ...rowShelf.dims].some(
+      (d) => d === 'time_bucket' || d === 'elapsed_bucket'
+    );
+    const needsElapsedBucket = [...colShelf.dims, ...rowShelf.dims, colorField].includes('elapsed_bucket');
 
     const buildMeasureExpr = (field, agg) => {
       const safeAgg = ['avg', 'p50', 'p90', 'p95', 'p99', 'max', 'min', 'sum', 'count'].includes(agg)
@@ -2851,6 +3081,10 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       switch (field) {
         case 'tx_count':
           return 'COUNT(*)';
+        case 'tps':
+          return hasTimeDim
+            ? `ROUND(COUNT(*) * 1.0 / ${timeBucketSecs}, 2)`
+            : "ROUND(COUNT(*) * 1.0 / GREATEST(date_diff('milliseconds', MIN(timestamp), MAX(timestamp)) / 1000.0, 1.0), 2)";
         case 'error_count':
           return `SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END)`;
         case 'error_rate':
@@ -2914,6 +3148,16 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       return `${prefix}${meta.label}${suffix}`;
     };
 
+    const fmtElapsedOffset = (secs) => {
+      const total = Math.max(0, Math.round(Number(secs) || 0));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const mm = String(m).padStart(2, '0');
+      const ss = String(s).padStart(2, '0');
+      return h > 0 ? `+${h}:${mm}:${ss}` : `+${mm}:${ss}`;
+    };
+
     const fmtDimVal = (fieldId, rawVal) => {
       if (fieldId === 'rt_bin') {
         const n = toNum(rawVal, 0);
@@ -2924,8 +3168,18 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
           ? formatHms(toNum(rawVal, 0) * 1000, timezone)
           : formatHm(toNum(rawVal, 0), timezone);
       }
+      if (fieldId === 'elapsed_bucket') {
+        return fmtElapsedOffset(toNum(rawVal, 0));
+      }
       return String(rawVal ?? '');
     };
+
+    const ctePrefix = needsElapsedBucket
+      ? `WITH run_starts AS (SELECT CAST(run_id AS VARCHAR) AS _rs_rid, MIN(epoch(timestamp)) AS _run_start_ep FROM ${tbl} WHERE CAST(run_id AS VARCHAR) IN (${runListSql}) GROUP BY 1)\n      `
+      : '';
+    const fromClause = needsElapsedBucket
+      ? `${tbl} JOIN run_starts ON CAST(${tbl}.run_id AS VARCHAR) = run_starts._rs_rid`
+      : tbl;
 
     const buildSeries = (rows, samplesKey = 'samples') => {
       const seriesVol = new Map();
@@ -2970,14 +3224,14 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       const pointLabelExpr = dimExprMap.transaction;
 
       const sql = `
-        SELECT
+        ${ctePrefix}SELECT
           ${sExpr} AS panel_key,
           ${cExpr} AS series_name,
           ${pointLabelExpr} AS point_label,
           ${xMeasure} AS x_val,
           ${yMeasure} AS y_val,
           COUNT(*) AS samples
-        FROM ${tbl}
+        FROM ${fromClause}
         WHERE ${where}
         GROUP BY 1, 2, 3
         ORDER BY samples DESC
@@ -3053,9 +3307,9 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       const orderBy = Array.from({ length: rDims.length }, (_, i) => `${i + 1} ASC`).join(', ');
 
       const sql = `
-        SELECT
+        ${ctePrefix}SELECT
           ${selectParts.join(',\n          ')}
-        FROM ${tbl}
+        FROM ${fromClause}
         WHERE ${where}
         GROUP BY ${groupBy}
         ORDER BY ${orderBy}
@@ -3106,7 +3360,8 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
             cols: fmtParts,
             sortTotal: 0,
             numKey:
-              rDims.length === 1 && (rDims[0] === 'rt_bin' || rDims[0] === 'time_bucket')
+              rDims.length === 1 &&
+              (rDims[0] === 'rt_bin' || rDims[0] === 'time_bucket' || rDims[0] === 'elapsed_bucket')
                 ? Number(rawParts[0])
                 : 0,
             trackValues: {},
@@ -3142,7 +3397,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       if (rDims.length === 1 && rDims[0] === 'rt_bin') {
         selectedRows.sort((a, b) => a.numKey - b.numKey);
         selectedRows = selectedRows.slice(0, 60);
-      } else if (rDims.length === 1 && rDims[0] === 'time_bucket') {
+      } else if (rDims.length === 1 && (rDims[0] === 'time_bucket' || rDims[0] === 'elapsed_bucket')) {
         selectedRows.sort((a, b) => a.numKey - b.numKey);
         if (selectedRows.length > 600) selectedRows = selectedRows.slice(0, 600);
       } else if (sortDir === 'label') {
@@ -3253,9 +3508,9 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     const orderBy = Array.from({ length: (facetRowDim ? 1 : 0) + cDims.length }, (_, i) => `${i + 1} ASC`).join(', ');
 
     const sql = `
-      SELECT
+      ${ctePrefix}SELECT
         ${selectParts.join(',\n        ')}
-      FROM ${tbl}
+      FROM ${fromClause}
       WHERE ${where}
       GROUP BY ${groupBy}
       ORDER BY ${orderBy}
@@ -3304,7 +3559,11 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       const xKey = rawParts.join('\u001f');
       const xLabel = fmtParts.join(' › ');
       const numKey =
-        singleInnerField === 'rt_bin' || singleInnerField === 'time_bucket' ? Number(rawParts[0]) : 0;
+        singleInnerField === 'rt_bin' ||
+        singleInnerField === 'time_bucket' ||
+        singleInnerField === 'elapsed_bucket'
+          ? Number(rawParts[0])
+          : 0;
       const m0 = toNum(r.m_0, 0);
 
       const gPrev = globalXTotals.get(xKey);
@@ -3321,7 +3580,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       if (singleInnerField === 'rt_bin') {
         entries.sort((a, b) => a[1].numKey - b[1].numKey);
         if (entries.length > 60) entries = entries.slice(0, 60);
-      } else if (singleInnerField === 'time_bucket') {
+      } else if (singleInnerField === 'time_bucket' || singleInnerField === 'elapsed_bucket') {
         entries.sort((a, b) => a[1].numKey - b[1].numKey);
         if (entries.length > 600) entries = entries.slice(0, 600);
       } else if (sortDir === 'label') {
@@ -3441,6 +3700,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
       ok: true,
       layout: 'vertical-charts',
       mode,
+      xAxisLabel: innerCols.map((f) => DIM_LABELS[f] || f).join(' › '),
       isFacetBands: Boolean(facetRowDim),
       hasColPanes,
       series,

@@ -317,10 +317,10 @@ export const SideNav: React.FC<SideNavProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectTab('chart-studio')}
-                  title={collapsed ? 'Chart Studio (Lab)' : undefined}
+                  title={collapsed ? 'Chart Studio' : undefined}
                   className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
                     activeTab === 'chart-studio'
-                      ? 'bg-[#A855F7]/15 text-[#C084FC] border border-[#A855F7]/40'
+                      ? 'bg-[#06B6D4]/15 text-[#22D3EE] border border-[#06B6D4]/35'
                       : 'border border-transparent text-[#9CA3AF] hover:bg-[#1F2937]/60 hover:text-[#F9FAFB]'
                   }`}
                 >
@@ -328,11 +328,6 @@ export const SideNav: React.FC<SideNavProps> = ({
                     <FlaskConical className="h-4 w-4 shrink-0" />
                     {!collapsed && <span className="truncate">Chart Studio</span>}
                   </span>
-                  {!collapsed && (
-                    <span className="rounded border border-[#A855F7]/35 bg-[#A855F7]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#C084FC]">
-                      LAB
-                    </span>
-                  )}
                 </button>
                 <button
                   type="button"
