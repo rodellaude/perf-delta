@@ -10,6 +10,14 @@ export interface OfflineAiSummaryPayload {
   updatedAt?: string;
 }
 
+export type LegendByMode = 'testId' | 'app' | 'scenario' | 'transaction';
+
+export interface LegendSeriesItem {
+  key: string;
+  label: string;
+  color: string;
+}
+
 export interface HistogramBin {
   binStart: number;
   binEnd: number | null;
@@ -19,6 +27,8 @@ export interface HistogramBin {
   pct: number;
   cumulativePct: number;
   isOverflow?: boolean;
+  breakdown?: Record<string, number>;
+  breakdownPct?: Record<string, number>;
 }
 
 export interface BaselineAppHistogramData {
@@ -47,6 +57,7 @@ export interface AppHistogramData {
   maxMs: number;
   effectiveMaxMs: number;
   hasOverflow: boolean;
+  legendSeries?: LegendSeriesItem[];
   bins: HistogramBin[];
   baselines?: BaselineAppHistogramData[];
 }
@@ -56,7 +67,38 @@ export interface DiagnosticHistogramPayload {
   baselineRunIds?: string[];
   binMs: number;
   capMode: 'auto' | 'sla2x' | 'none';
+  legendBy?: LegendByMode;
   apps: AppHistogramData[];
+}
+
+export interface ChartObservationPayload {
+  provider: string;
+  model: string;
+  paragraphs: string[];
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface SavedDiagnosticChart {
+  chartId: string;
+  runId: string;
+  chartType: 'histogram';
+  title: string;
+  scopeLabel: string;
+  config: {
+    binMs: number;
+    capMode: 'auto' | 'sla2x' | 'none';
+    layoutMode: 'side-by-side' | 'grouped';
+    yMode: 'count' | 'pct';
+    legendBy?: LegendByMode;
+    baselineRunIds: string[];
+    selectedApp: string;
+  };
+  data: DiagnosticHistogramPayload;
+  observation?: ChartObservationPayload | null;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface OfflineReportPayload {
@@ -79,7 +121,7 @@ export interface OfflineReportPayload {
   } | null;
   diagnostics?: {
     enabled: boolean;
-    histogram: DiagnosticHistogramPayload | null;
+    charts: SavedDiagnosticChart[];
   } | null;
 }
 

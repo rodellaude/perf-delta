@@ -12,11 +12,13 @@ import {
   BookOpen,
   Boxes,
   Database,
+  FlaskConical,
   GitCompare,
   Layers,
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
+  PieChart,
   Settings,
   Table2,
   TrendingUp,
@@ -31,7 +33,9 @@ export type DashboardTab =
   | 'compare'
   | 'trends'
   | 'errors'
+  | 'custom-charts'
   | 'diagnostics'
+  | 'chart-studio'
   | 'glossary'
   | 'register'
   | 'database'
@@ -50,7 +54,8 @@ interface SideNavProps {
   breachCount: number;
   hasBaseline: boolean;
   isAdmin: boolean;
-  showDiagnostics?: boolean;
+  showCustomCharts?: boolean;
+  customChartCount?: number;
 }
 
 export const SideNav: React.FC<SideNavProps> = ({
@@ -66,7 +71,8 @@ export const SideNav: React.FC<SideNavProps> = ({
   breachCount,
   hasBaseline,
   isAdmin,
-  showDiagnostics = false,
+  showCustomCharts = false,
+  customChartCount = 0,
 }) => {
   const navItems: {
     id: DashboardTab;
@@ -122,12 +128,13 @@ export const SideNav: React.FC<SideNavProps> = ({
       badge: errorCount > 0 ? errorCount.toLocaleString() : '0',
       badgeTone: errorCount > 0 ? 'danger' : 'neutral',
     },
-    ...(!isAdmin && showDiagnostics
+    ...(showCustomCharts
       ? [
           {
-            id: 'diagnostics' as DashboardTab,
-            label: 'Diagnostic Charts',
-            icon: <BarChart2 className="h-4 w-4 shrink-0" />,
+            id: 'custom-charts' as DashboardTab,
+            label: 'Custom Charts',
+            icon: <PieChart className="h-4 w-4 shrink-0" />,
+            badge: customChartCount > 0 ? customChartCount : undefined,
             badgeTone: 'cyan' as const,
           },
         ]
@@ -192,6 +199,18 @@ export const SideNav: React.FC<SideNavProps> = ({
             >
               <BarChart2 className="h-4 w-4 shrink-0" />
               <span>Diagnostic Charts</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab('chart-studio')}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'chart-studio'
+                  ? 'bg-[#A855F7]/15 text-[#C084FC] border border-[#A855F7]/40'
+                  : 'text-[#9CA3AF] hover:bg-[#1F2937] hover:text-[#F9FAFB]'
+              }`}
+            >
+              <FlaskConical className="h-4 w-4 shrink-0" />
+              <span>Chart Studio</span>
             </button>
             <button
               type="button"
@@ -294,6 +313,26 @@ export const SideNav: React.FC<SideNavProps> = ({
                 >
                   <BarChart2 className="h-4 w-4 shrink-0" />
                   {!collapsed && <span className="truncate">Diagnostic Charts</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('chart-studio')}
+                  title={collapsed ? 'Chart Studio (Lab)' : undefined}
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
+                    activeTab === 'chart-studio'
+                      ? 'bg-[#A855F7]/15 text-[#C084FC] border border-[#A855F7]/40'
+                      : 'border border-transparent text-[#9CA3AF] hover:bg-[#1F2937]/60 hover:text-[#F9FAFB]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <FlaskConical className="h-4 w-4 shrink-0" />
+                    {!collapsed && <span className="truncate">Chart Studio</span>}
+                  </span>
+                  {!collapsed && (
+                    <span className="rounded border border-[#A855F7]/35 bg-[#A855F7]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#C084FC]">
+                      LAB
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"

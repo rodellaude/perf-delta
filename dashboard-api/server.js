@@ -87,10 +87,18 @@ function loadConfig() {
     ? cfg.label_inclusions.map((s) => String(s).trim()).filter(Boolean)
     : [];
 
+  const tzCfg = cfg.timezone && typeof cfg.timezone === 'object' ? cfg.timezone : {};
+  const timezone = {
+    sourceTimezone: String(tzCfg.source_timezone || 'UTC').trim() || 'UTC',
+    displayTimezone: String(tzCfg.display_timezone || 'Pacific/Auckland').trim() || 'Pacific/Auckland',
+    showTimezoneAbbr: tzCfg.show_timezone_abbr !== false,
+  };
+
   return {
     dbPath,
     excludedLabels,
     includedLabels,
+    timezone,
     sla: {
       showOverallStatus,
       rtEnabled,
@@ -141,22 +149,77 @@ function toNum(v, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function toIso(val) {
-  if (!val) return new Date(0).toISOString();
-  if (val instanceof Date) return val.toISOString();
+function toRawEpochMs(val) {
+  if (val === null || val === undefined) return 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'bigint') return Number(val);
+  if (val instanceof Date) return val.getTime();
   if (typeof val === 'object' && 'micros' in val) {
-    return new Date(Number(val.micros) / 1000).toISOString();
+    return Number(val.micros) / 1000;
   }
   const d = new Date(String(val));
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+const tzFormatterCache = new Map();
+function getTzOffsetMs(utcMs, timeZone) {
+  if (!timeZone || timeZone.toUpperCase() === 'UTC') return 0;
+  try {
+    let dtf = tzFormatterCache.get(timeZone);
+    if (!dtf) {
+      dtf = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+      tzFormatterCache.set(timeZone, dtf);
+    }
+    const parts = {};
+    for (const p of dtf.formatToParts(new Date(utcMs))) {
+      if (p.type !== 'literal') parts[p.type] = Number(p.value);
+    }
+    const h = parts.hour === 24 ? 0 : parts.hour;
+    const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, h, parts.minute, parts.second);
+    return asUtc - utcMs;
+  } catch {
+    return 0;
+  }
+}
+
+function toDisplayWallDate(val, tz) {
+  const rawMs = toRawEpochMs(val);
+  const srcTz = tz?.sourceTimezone || 'UTC';
+  const dispTz = tz?.displayTimezone || 'UTC';
+  if (srcTz === dispTz) return new Date(rawMs);
+  const srcOff1 = getTzOffsetMs(rawMs, srcTz);
+  const trueUtcMs = rawMs - getTzOffsetMs(rawMs - srcOff1, srcTz);
+  const dispOff = getTzOffsetMs(trueUtcMs, dispTz);
+  return new Date(trueUtcMs + dispOff);
+}
+
+function toIso(val, tz) {
+  const d = tz ? toDisplayWallDate(val, tz) : new Date(toRawEpochMs(val));
   return Number.isNaN(d.getTime()) ? new Date(0).toISOString() : d.toISOString();
 }
 
-function formatHms(isoStr) {
-  const d = new Date(isoStr);
+function formatHms(isoOrVal, tz) {
+  const d = tz ? toDisplayWallDate(isoOrVal, tz) : new Date(isoOrVal);
   const hh = String(d.getUTCHours()).padStart(2, '0');
   const mm = String(d.getUTCMinutes()).padStart(2, '0');
   const ss = String(d.getUTCSeconds()).padStart(2, '0');
   return `${hh}:${mm}:${ss}`;
+}
+
+function formatHm(epochSec, tz) {
+  const d = toDisplayWallDate(Number(epochSec) * 1000, tz);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
 }
 
 async function queryAll(conn, sql) {
@@ -228,11 +291,11 @@ const AGG_TABLES = [
   'agg_error_details',
 ];
 
-async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
+async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla, timezone) {
   const exclSet = new Set(excludedLabels.map(String));
   const summaryRows = await queryAll(conn, `
     SELECT * FROM agg_run_summary
-    ORDER BY sequence_num DESC
+    ORDER BY start_time DESC NULLS LAST, sequence_num DESC
     LIMIT 25
   `);
   if (summaryRows.length === 0) return null;
@@ -284,8 +347,17 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
       }
     }
 
+    // Normalize agg_timeseries.bucket_ts if DuckDB's to_timestamp() shifted it by local OS TZ offset relative to start_time
+    const rawStartMs = toRawEpochMs(r.start_time);
+    const rawFirstBucketMs = tsRows.length > 0 ? toRawEpochMs(tsRows[0].bucket_ts) : rawStartMs;
+    const rawDriftMs = rawFirstBucketMs - rawStartMs;
+    const aggBucketOffsetMs =
+      Math.abs(rawDriftMs) > 1800 * 1000
+        ? Math.round(rawDriftMs / (900 * 1000)) * (900 * 1000)
+        : 0;
+
     const timeSeries = tsRows.map((t, idx) => {
-      const iso = toIso(t.bucket_ts);
+      const iso = toIso(toRawEpochMs(t.bucket_ts) - aggBucketOffsetMs, timezone);
       const samples = toNum(t.samples, 1);
       const vus = toNum(t.active_vus, 1);
       let phase = 'steady';
@@ -470,8 +542,8 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
       source: 'duckdb-vault',
       tool: 'JMETER',
       environment: 'VAULT · AGG',
-      startedAt: toIso(r.start_time),
-      endedAt: toIso(r.end_time),
+      startedAt: toIso(r.start_time, timezone),
+      endedAt: toIso(r.end_time, timezone),
       durationMinutes: Math.max(Number((durSecs / 60).toFixed(1)), 0.1),
       sla: {
         p95Ms: sla.defaultP95Sla,
@@ -525,7 +597,7 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla) {
 }
 
 async function fetchRunsFromDuckDB() {
-  const { dbPath, excludedLabels, includedLabels, sla } = loadConfig();
+  const { dbPath, excludedLabels, includedLabels, sla, timezone } = loadConfig();
   if (!DuckDBInstance || !fs.existsSync(dbPath)) {
     return null;
   }
@@ -541,7 +613,7 @@ async function fetchRunsFromDuckDB() {
     // When `label_inclusions` is set, run exact SQL filtering on `performance_history` so
     // KPIs, P95, TPS, Apdex, time-series, apps, scenarios, and errors reflect only included labels.
     if (includedLabels.length === 0 && AGG_TABLES.every((t) => availableTables.includes(t))) {
-      const aggPayload = await fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla);
+      const aggPayload = await fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla, timezone);
       if (aggPayload && aggPayload.runs.length > 0) {
         return aggPayload;
       }
@@ -605,7 +677,7 @@ async function fetchRunsFromDuckDB() {
         FROM ${tbl}
         WHERE 1=1 ${exclSql}
         GROUP BY run_id
-        ORDER BY sequence_num DESC
+        ORDER BY start_time DESC NULLS LAST, sequence_num DESC
         LIMIT 25
       `);
 
@@ -620,7 +692,7 @@ async function fetchRunsFromDuckDB() {
 
         const tsRows = await queryAll(conn, `
           SELECT
-            to_timestamp(FLOOR(epoch(timestamp) / ${bucketSecs}) * ${bucketSecs}) AS bucket_ts,
+            CAST(FLOOR(epoch(timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) * 1000 AS bucket_ts,
             ${vuExpr} AS active_vus,
             COUNT(*) AS samples,
             SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) AS errors,
@@ -796,7 +868,7 @@ async function fetchRunsFromDuckDB() {
         }
 
         const timeSeries = tsRows.map((t, idx) => {
-          const iso = toIso(t.bucket_ts);
+          const iso = toIso(t.bucket_ts, timezone);
           const samples = toNum(t.samples, 1);
           const vus = toNum(t.active_vus, 1);
           let phase = 'steady';
@@ -1444,6 +1516,18 @@ app.delete('/api/runs/:runId', requireAdmin, async (req, res) => {
       );
       tablesCleared.push('ai_summaries');
     }
+    if (existingTables.includes('diagnostic_charts')) {
+      await conn.run(
+        `DELETE FROM diagnostic_charts WHERE run_id = '${ridEsc}' OR run_id = '${fullEsc}' OR run_id LIKE '%-${ridEsc}'`
+      );
+      tablesCleared.push('diagnostic_charts');
+    }
+    if (existingTables.includes('diagnostic_charts_settings')) {
+      await conn.run(
+        `DELETE FROM diagnostic_charts_settings WHERE run_id = '${ridEsc}' OR run_id = '${fullEsc}' OR run_id LIKE '%-${ridEsc}'`
+      );
+      tablesCleared.push('diagnostic_charts_settings');
+    }
     await conn.run('CHECKPOINT;');
     invalidateRunsCache();
     console.log(`[dashboard-api] Admin '${req.adminUser}' deleted run '${rawRunId}' from ${tablesCleared.join(', ')}`);
@@ -1481,7 +1565,7 @@ function buildSqlFilterClause(colExpr, values, mode) {
 }
 
 app.get('/api/runs/:runId/timeseries', async (req, res) => {
-  const { dbPath, excludedLabels, includedLabels } = loadConfig();
+  const { dbPath, excludedLabels, includedLabels, timezone } = loadConfig();
   if (!DuckDBInstance || !fs.existsSync(dbPath)) {
     return res.json({ timeSeries: [] });
   }
@@ -1528,7 +1612,7 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
 
     const tsRows = await queryAll(conn, `
       SELECT
-        to_timestamp(FLOOR(epoch(timestamp) / ${bucketSecs}) * ${bucketSecs}) AS bucket_ts,
+        CAST(FLOOR(epoch(timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) * 1000 AS bucket_ts,
         ${vuExpr} AS active_vus,
         COUNT(*) AS samples,
         SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) AS errors,
@@ -1543,7 +1627,7 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
     `);
 
     const timeSeries = tsRows.map((t) => {
-      const iso = toIso(t.bucket_ts);
+      const iso = toIso(t.bucket_ts, timezone);
       const samples = toNum(t.samples, 1);
       return {
         timestamp: formatHms(iso),
@@ -1586,6 +1670,11 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
   const binMs = Number.isFinite(parsedBin) ? Math.min(10000, Math.max(10, parsedBin)) : 250;
   const rawCap = String(req.query.capMode || 'auto').toLowerCase();
   const capMode = rawCap === 'sla2x' || rawCap === 'none' ? rawCap : 'auto';
+  const rawLegend = String(req.query.legendBy || 'testId').trim();
+  const legendBy =
+    rawLegend === 'app' || rawLegend === 'scenario' || rawLegend === 'transaction'
+      ? rawLegend
+      : 'testId';
 
   const rawBaselineIds = parseListParam(req.query.baselineIds ?? req.query.baselines);
   const seenBaseRaw = new Set([rawRunId]);
@@ -1632,6 +1721,16 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
     const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
     const appExpr = "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')";
     const scenExpr = "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')";
+    const txExpr = "COALESCE(NULLIF(TRIM(CAST(label AS VARCHAR)), ''), 'Unknown Transaction')";
+    const cardAppExpr = legendBy === 'app' ? "'All Applications'" : appExpr;
+    const seriesExpr =
+      legendBy === 'app'
+        ? appExpr
+        : legendBy === 'scenario'
+        ? scenExpr
+        : legendBy === 'transaction'
+        ? txExpr
+        : null;
 
     let where = `CAST(run_id AS VARCHAR) IN (${runIdListSql}) AND elapsed IS NOT NULL`;
     for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
@@ -1651,7 +1750,7 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
         `
         SELECT
           CAST(run_id AS VARCHAR) AS run_id,
-          ${appExpr} AS app_name,
+          ${cardAppExpr} AS app_name,
           COUNT(*) AS total_samples,
           ROUND(MIN(GREATEST(elapsed, 0)), 1) AS min_ms,
           ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_ms,
@@ -1666,22 +1765,51 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
         ORDER BY total_samples DESC
       `
       ),
-      queryAll(
-        conn,
-        `
-        SELECT
-          CAST(run_id AS VARCHAR) AS run_id,
-          ${appExpr} AS app_name,
-          CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT) AS bin_start,
-          COUNT(*) AS tx_count,
-          SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) AS error_count
-        FROM ${tbl}
-        WHERE ${where}
-        GROUP BY 1, 2, 3
-        ORDER BY 1, 2, 3 ASC
-      `
-      ),
+      seriesExpr
+        ? queryAll(
+            conn,
+            `
+            SELECT
+              CAST(run_id AS VARCHAR) AS run_id,
+              ${cardAppExpr} AS app_name,
+              CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT) AS bin_start,
+              ${seriesExpr} AS series_name,
+              COUNT(*) AS tx_count,
+              SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) AS error_count
+            FROM ${tbl}
+            WHERE ${where}
+            GROUP BY 1, 2, 3, 4
+            ORDER BY 1, 2, 3 ASC
+          `
+          )
+        : queryAll(
+            conn,
+            `
+            SELECT
+              CAST(run_id AS VARCHAR) AS run_id,
+              ${cardAppExpr} AS app_name,
+              CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT) AS bin_start,
+              COUNT(*) AS tx_count,
+              SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) AS error_count
+            FROM ${tbl}
+            WHERE ${where}
+            GROUP BY 1, 2, 3
+            ORDER BY 1, 2, 3 ASC
+          `
+          ),
     ]);
+
+    const LEGEND_PALETTE = [
+      '#06B6D4',
+      '#A855F7',
+      '#F59E0B',
+      '#10B981',
+      '#EC4899',
+      '#6366F1',
+      '#14B8A6',
+      '#F97316',
+    ];
+    const MAX_LEGEND_SERIES = 8;
 
     const statMap = new Map(); // key: `${runId}|${appName}`
     const orderedAppNames = [];
@@ -1704,41 +1832,103 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
     }
 
     const binsByKey = new Map(); // key: `${runId}|${appName}`
+    const seriesTotalsByApp = new Map(); // appName -> Map(seriesName -> totalCount)
     for (const row of binRows) {
-      const key = `${String(row.run_id)}|${String(row.app_name || 'Default App')}`;
+      const appName = String(row.app_name || 'Default App');
+      const key = `${String(row.run_id)}|${appName}`;
       if (!binsByKey.has(key)) binsByKey.set(key, []);
+      const txCount = toNum(row.tx_count, 0);
+      const sName = seriesExpr ? String(row.series_name || 'Unknown') : null;
       binsByKey.get(key).push({
         binStart: toNum(row.bin_start, 0),
-        count: toNum(row.tx_count, 0),
+        seriesName: sName,
+        count: txCount,
         errorCount: toNum(row.error_count, 0),
       });
+      if (sName) {
+        if (!seriesTotalsByApp.has(appName)) seriesTotalsByApp.set(appName, new Map());
+        const m = seriesTotalsByApp.get(appName);
+        m.set(sName, (m.get(sName) || 0) + txCount);
+      }
     }
 
-    const buildAlignedBins = (rawBins, totalSamples, effectiveMaxMs, includeOverflow) => {
+    const buildLegendForApp = (appName) => {
+      if (!seriesExpr) return { seriesList: [], nameToKey: new Map() };
+      const totals = seriesTotalsByApp.get(appName);
+      if (!totals || totals.size === 0) return { seriesList: [], nameToKey: new Map() };
+      const sorted = [...totals.entries()].sort((a, b) => b[1] - a[1]);
+      const top = sorted.slice(0, MAX_LEGEND_SERIES);
+      const rest = sorted.slice(MAX_LEGEND_SERIES);
+      const seriesList = top.map(([label], idx) => ({
+        key: `s${idx}`,
+        label,
+        color: LEGEND_PALETTE[idx % LEGEND_PALETTE.length],
+      }));
+      const nameToKey = new Map();
+      top.forEach(([label], idx) => nameToKey.set(label, `s${idx}`));
+      if (rest.length > 0) {
+        seriesList.push({
+          key: 's_other',
+          label: `Other (${rest.length})`,
+          color: '#64748B',
+        });
+        rest.forEach(([label]) => nameToKey.set(label, 's_other'));
+      }
+      return { seriesList, nameToKey };
+    };
+
+    const buildAlignedBins = (
+      rawBins,
+      totalSamples,
+      effectiveMaxMs,
+      includeOverflow,
+      seriesList,
+      nameToKey
+    ) => {
       const safeTotal = Math.max(totalSamples, 1);
       const bucketMap = new Map();
       let overflowCount = 0;
       let overflowErr = 0;
+      const overflowBreakdown = {};
 
       for (const b of rawBins) {
+        const sKey = b.seriesName ? nameToKey.get(b.seriesName) || 's_other' : null;
         if (b.binStart >= effectiveMaxMs) {
           overflowCount += b.count;
           overflowErr += b.errorCount;
+          if (sKey) overflowBreakdown[sKey] = (overflowBreakdown[sKey] || 0) + b.count;
         } else {
-          const prev = bucketMap.get(b.binStart) || { count: 0, errorCount: 0 };
+          const prev = bucketMap.get(b.binStart) || { count: 0, errorCount: 0, breakdown: {} };
           prev.count += b.count;
           prev.errorCount += b.errorCount;
+          if (sKey) prev.breakdown[sKey] = (prev.breakdown[sKey] || 0) + b.count;
           bucketMap.set(b.binStart, prev);
         }
       }
 
+      const toBreakdownPct = (bd) => {
+        const out = {};
+        for (const s of seriesList) {
+          const c = bd[s.key] || 0;
+          out[s.key] = Number(((c / safeTotal) * 100).toFixed(2));
+        }
+        return out;
+      };
+      const normalizeBreakdown = (bd) => {
+        const out = {};
+        for (const s of seriesList) {
+          out[s.key] = bd[s.key] || 0;
+        }
+        return out;
+      };
+
       const bins = [];
       let cumulative = 0;
       for (let start = 0; start < effectiveMaxMs; start += binMs) {
-        const hit = bucketMap.get(start) || { count: 0, errorCount: 0 };
+        const hit = bucketMap.get(start) || { count: 0, errorCount: 0, breakdown: {} };
         cumulative += hit.count;
         const end = start + binMs;
-        bins.push({
+        const binObj = {
           binStart: start,
           binEnd: end,
           label: `${start.toLocaleString()}–${end.toLocaleString()}`,
@@ -1747,12 +1937,17 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
           pct: Number(((hit.count / safeTotal) * 100).toFixed(2)),
           cumulativePct: Number(((cumulative / safeTotal) * 100).toFixed(2)),
           isOverflow: false,
-        });
+        };
+        if (seriesList.length > 0) {
+          binObj.breakdown = normalizeBreakdown(hit.breakdown);
+          binObj.breakdownPct = toBreakdownPct(hit.breakdown);
+        }
+        bins.push(binObj);
       }
 
       if (includeOverflow) {
         cumulative += overflowCount;
-        bins.push({
+        const ovObj = {
           binStart: effectiveMaxMs,
           binEnd: null,
           label: `≥ ${effectiveMaxMs.toLocaleString()}`,
@@ -1761,7 +1956,12 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
           pct: Number(((overflowCount / safeTotal) * 100).toFixed(2)),
           cumulativePct: Number(((cumulative / safeTotal) * 100).toFixed(2)),
           isOverflow: true,
-        });
+        };
+        if (seriesList.length > 0) {
+          ovObj.breakdown = normalizeBreakdown(overflowBreakdown);
+          ovObj.breakdownPct = toBreakdownPct(overflowBreakdown);
+        }
+        bins.push(ovObj);
       }
       return bins;
     };
@@ -1797,8 +1997,16 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
           (binsByKey.get(`${entry.rawId}|${appName}`) || []).some((b) => b.binStart >= effectiveMaxMs)
         );
 
+      const { seriesList, nameToKey } = buildLegendForApp(appName);
       const totalSamples = s ? toNum(s.total_samples, 0) : 0;
-      const bins = buildAlignedBins(curRawBins, totalSamples, effectiveMaxMs, anyOverflow);
+      const bins = buildAlignedBins(
+        curRawBins,
+        totalSamples,
+        effectiveMaxMs,
+        anyOverflow,
+        seriesList,
+        nameToKey
+      );
 
       const baselines = baseStatPairs.map(({ entry, stat }) => {
         const bSamples = toNum(stat.total_samples, 0);
@@ -1814,7 +2022,14 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
           p95Ms: toNum(stat.p95_ms, 0),
           p99Ms: toNum(stat.p99_ms, 0),
           maxMs: toNum(stat.max_ms, 0),
-          bins: buildAlignedBins(bRawBins, bSamples, effectiveMaxMs, anyOverflow),
+          bins: buildAlignedBins(
+            bRawBins,
+            bSamples,
+            effectiveMaxMs,
+            anyOverflow,
+            seriesList,
+            nameToKey
+          ),
         };
       });
 
@@ -1830,6 +2045,7 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
         maxMs: s ? toNum(s.max_ms, 0) : 0,
         effectiveMaxMs,
         hasOverflow: anyOverflow,
+        legendSeries: seriesList,
         bins,
         baselines,
       };
@@ -1841,6 +2057,7 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
       baselineRunIds: baselineEntries.map((b) => b.runId),
       binMs,
       capMode,
+      legendBy,
       apps,
     });
   } catch (err) {
@@ -1849,6 +2066,1362 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
   } finally {
     conn.closeSync();
     instance.closeSync();
+  }
+});
+
+// ============================================================
+// SAVED CUSTOM CHARTS & OBSERVATIONS (DuckDB diagnostic_charts)
+// ============================================================
+
+async function ensureDiagnosticChartsTables(conn) {
+  await conn.run(`
+    CREATE TABLE IF NOT EXISTS diagnostic_charts (
+      chart_id VARCHAR PRIMARY KEY,
+      run_id VARCHAR NOT NULL,
+      chart_type VARCHAR NOT NULL DEFAULT 'histogram',
+      title VARCHAR NOT NULL,
+      scope_label VARCHAR,
+      config_json VARCHAR NOT NULL,
+      data_json VARCHAR NOT NULL,
+      observation_json VARCHAR,
+      sort_order INTEGER DEFAULT 0,
+      created_by VARCHAR,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await conn.run(`
+    CREATE TABLE IF NOT EXISTS diagnostic_charts_settings (
+      run_id VARCHAR PRIMARY KEY,
+      show_in_report BOOLEAN DEFAULT TRUE,
+      updated_by VARCHAR,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+function stripAiReasoningBlocks(raw) {
+  let text = String(raw || '')
+    .replace(/<(?:think|thinking|reasoning)>[\s\S]*?<\/(?:think|thinking|reasoning)>/gi, '')
+    .trim();
+  const reasoningRe =
+    /\b(I'm|I’m|I will|I'll|I’ll|I've|I’ve|I need to|I should|I see that|I can|I'd|I’d|Let me|Now,\s*let's|Now,\s*let’s|let's get that final|let’s get that final|Planning for|Drafting|Deciding on|Formatting|Creating a|Thinking)\b/i;
+  const hrSections = text.split(/\r?\n\s*---+\s*\r?\n/);
+  if (hrSections.length > 1) {
+    while (hrSections.length > 1 && reasoningRe.test(hrSections[0])) {
+      hrSections.shift();
+    }
+    text = hrSections.join('\n\n').trim();
+  }
+  const paraBlocks = text.split(/\r?\n\s*\r?\n/);
+  if (paraBlocks.length > 1) {
+    let lastReasoningIdx = -1;
+    for (let i = 0; i < paraBlocks.length - 1; i++) {
+      if (reasoningRe.test(paraBlocks[i])) {
+        lastReasoningIdx = i;
+      }
+    }
+    if (lastReasoningIdx >= 0) {
+      text = paraBlocks.slice(lastReasoningIdx + 1).join('\n\n').trim();
+    }
+  }
+  return text;
+}
+
+function parseObservationLines(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const out = [];
+  let buf = [];
+  const flush = () => {
+    if (buf.length === 0) return;
+    const joined = buf.join(' ').trim();
+    buf = [];
+    if (joined && !/^(here('s| is)|below is|observations?:?)$/i.test(joined)) {
+      out.push(joined);
+    }
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (/^([-*•]|\d+[.)])\s+/.test(line)) {
+      flush();
+      const bullet = line.replace(/^([-*•]|\d+[.)])\s+/, '').trim();
+      if (bullet) out.push(`- ${bullet}`);
+    } else {
+      buf.push(line);
+    }
+  }
+  flush();
+  return out;
+}
+
+app.get('/api/diagnostic-charts', async (req, res) => {
+  const runId = String(req.query.runId || '').trim();
+  if (!runId) return res.json({ ok: true, showInReport: false, charts: [] });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.json({ ok: true, showInReport: false, charts: [] });
+  }
+  const isAdminSession = Boolean(getSession(req));
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    conn = await instance.connect();
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    if (!tbls.includes('diagnostic_charts')) {
+      return res.json({ ok: true, showInReport: false, charts: [] });
+    }
+    const ridEsc = runId.replace(/'/g, "''");
+    let showInReport = true;
+    if (tbls.includes('diagnostic_charts_settings')) {
+      const sRows = await queryAll(
+        conn,
+        `SELECT show_in_report FROM diagnostic_charts_settings WHERE run_id = '${ridEsc}' LIMIT 1`
+      );
+      if (sRows.length > 0) {
+        showInReport = Boolean(sRows[0].show_in_report);
+      }
+    }
+    const rows = await queryAll(
+      conn,
+      `SELECT chart_id, run_id, chart_type, title, scope_label, config_json, data_json, observation_json, created_by, created_at, updated_at
+       FROM diagnostic_charts
+       WHERE run_id = '${ridEsc}'
+       ORDER BY sort_order ASC, created_at ASC`
+    );
+    if (rows.length === 0) {
+      return res.json({ ok: true, showInReport: false, charts: [] });
+    }
+    if (!isAdminSession && !showInReport) {
+      return res.json({ ok: true, showInReport: false, charts: [] });
+    }
+    const charts = rows.map((r) => ({
+      chartId: String(r.chart_id),
+      runId: String(r.run_id),
+      chartType: String(r.chart_type || 'histogram'),
+      title: String(r.title || 'Custom Chart'),
+      scopeLabel: String(r.scope_label || 'All Applications'),
+      config: JSON.parse(String(r.config_json || '{}')),
+      data: JSON.parse(String(r.data_json || '{}')),
+      observation: r.observation_json ? JSON.parse(String(r.observation_json)) : null,
+      createdBy: String(r.created_by || 'admin'),
+      createdAt: toIso(r.created_at),
+      updatedAt: toIso(r.updated_at),
+    }));
+    return res.json({ ok: true, showInReport, charts });
+  } catch (err) {
+    console.error('[dashboard-api] Read diagnostic_charts failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to read custom charts.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.put('/api/diagnostic-charts/visibility', requireAdmin, async (req, res) => {
+  const runId = String(req.body?.runId || '').trim();
+  const showInReport = Boolean(req.body?.showInReport);
+  if (!runId) return res.status(400).json({ ok: false, error: 'Missing runId.' });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const ridEsc = runId.replace(/'/g, "''");
+    const userEsc = String(req.adminUser || 'admin').replace(/'/g, "''");
+    await conn.run(`DELETE FROM diagnostic_charts_settings WHERE run_id = '${ridEsc}'`);
+    await conn.run(`
+      INSERT INTO diagnostic_charts_settings (run_id, show_in_report, updated_by, updated_at)
+      VALUES ('${ridEsc}', ${showInReport ? 'TRUE' : 'FALSE'}, '${userEsc}', CURRENT_TIMESTAMP)
+    `);
+    await conn.run('CHECKPOINT;');
+    return res.json({ ok: true, runId, showInReport });
+  } catch (err) {
+    console.error('[dashboard-api] Update custom charts visibility failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to update visibility.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.post('/api/diagnostic-charts', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const runId = String(body.runId || '').trim();
+  const title = String(body.title || '').trim() || 'Custom Response Time Histogram';
+  const chartType = String(body.chartType || 'histogram').trim();
+  const scopeLabel = String(body.scopeLabel || 'All Applications').trim();
+  const config = body.config || {};
+  const data = body.data || null;
+  const observation = body.observation || null;
+
+  if (!runId || !data) {
+    return res.status(400).json({ ok: false, error: 'Missing runId or chart data.' });
+  }
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  const chartId = `dc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const updatedAt = new Date().toISOString();
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const esc = (v) => String(v ?? '').replace(/'/g, "''");
+    const countRows = await queryAll(
+      conn,
+      `SELECT COALESCE(MAX(sort_order), -1) AS max_ord FROM diagnostic_charts WHERE run_id = '${esc(runId)}'`
+    );
+    const nextOrder = toNum(countRows[0]?.max_ord, -1) + 1;
+    const obsSql = observation ? `'${esc(JSON.stringify(observation))}'` : 'NULL';
+    await conn.run(`
+      INSERT INTO diagnostic_charts
+        (chart_id, run_id, chart_type, title, scope_label, config_json, data_json, observation_json, sort_order, created_by, created_at, updated_at)
+      VALUES
+        ('${esc(chartId)}', '${esc(runId)}', '${esc(chartType)}', '${esc(title)}', '${esc(scopeLabel)}',
+         '${esc(JSON.stringify(config))}', '${esc(JSON.stringify(data))}', ${obsSql}, ${nextOrder},
+         '${esc(req.adminUser || 'admin')}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    `);
+    // Default show_in_report = TRUE once a chart is saved to Custom Charts (if not explicitly set yet)
+    const existingSet = await queryAll(
+      conn,
+      `SELECT show_in_report FROM diagnostic_charts_settings WHERE run_id = '${esc(runId)}' LIMIT 1`
+    );
+    let showInReport = true;
+    if (existingSet.length === 0) {
+      await conn.run(`
+        INSERT INTO diagnostic_charts_settings (run_id, show_in_report, updated_by, updated_at)
+        VALUES ('${esc(runId)}', TRUE, '${esc(req.adminUser || 'admin')}', CURRENT_TIMESTAMP)
+      `);
+    } else {
+      showInReport = Boolean(existingSet[0].show_in_report);
+    }
+    await conn.run('CHECKPOINT;');
+    return res.json({
+      ok: true,
+      showInReport,
+      chart: {
+        chartId,
+        runId,
+        chartType,
+        title,
+        scopeLabel,
+        config,
+        data,
+        observation,
+        createdBy: req.adminUser || 'admin',
+        createdAt: updatedAt,
+        updatedAt,
+      },
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Save diagnostic chart failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to save custom chart.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.delete('/api/diagnostic-charts/:chartId', requireAdmin, async (req, res) => {
+  const chartId = String(req.params.chartId || '').trim();
+  if (!chartId) return res.status(400).json({ ok: false, error: 'Missing chartId.' });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const cidEsc = chartId.replace(/'/g, "''");
+    await conn.run(`DELETE FROM diagnostic_charts WHERE chart_id = '${cidEsc}'`);
+    await conn.run('CHECKPOINT;');
+    return res.json({ ok: true, deletedChartId: chartId });
+  } catch (err) {
+    console.error('[dashboard-api] Delete diagnostic chart failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to delete custom chart.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.put('/api/diagnostic-charts/:chartId/observation', requireAdmin, async (req, res) => {
+  const chartId = String(req.params.chartId || '').trim();
+  const paragraphs = Array.isArray(req.body?.paragraphs)
+    ? req.body.paragraphs.map((p) => String(p || '').trim()).filter(Boolean)
+    : [];
+  if (!chartId) return res.status(400).json({ ok: false, error: 'Missing chartId.' });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  const updatedAt = new Date().toISOString();
+  const observation =
+    paragraphs.length > 0
+      ? {
+          provider: 'Manual',
+          model: 'Admin Edited',
+          paragraphs,
+          updatedBy: req.adminUser || 'admin',
+          updatedAt,
+        }
+      : null;
+
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const esc = (v) => String(v ?? '').replace(/'/g, "''");
+    const obsSql = observation ? `'${esc(JSON.stringify(observation))}'` : 'NULL';
+    await conn.run(`
+      UPDATE diagnostic_charts
+      SET observation_json = ${obsSql}, updated_at = CURRENT_TIMESTAMP
+      WHERE chart_id = '${esc(chartId)}'
+    `);
+    await conn.run('CHECKPOINT;');
+    return res.json({ ok: true, chartId, observation });
+  } catch (err) {
+    console.error('[dashboard-api] Save chart observation failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to save observation.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.post('/api/diagnostic-charts/:chartId/observation/ai', requireAdmin, async (req, res) => {
+  const chartId = String(req.params.chartId || '').trim();
+  if (!chartId) return res.status(400).json({ ok: false, error: 'Missing chartId.' });
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+
+  let instance = null;
+  let conn = null;
+  try {
+    const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
+    const cfg = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
+    const secPath = path.join(PROJECT_ROOT, 'secrets.yaml');
+    const sec = fs.existsSync(secPath) ? yaml.load(fs.readFileSync(secPath, 'utf8')) || {} : {};
+
+    const aiConfig = resolveActiveAiConfig(cfg);
+    const useGemini = aiConfig.provider === 'gemini';
+    const effectiveUrl = aiConfig.url;
+    const aiModel = aiConfig.modelId;
+    const apiKey = useGemini
+      ? String(sec.gemini_api_key || process.env.GEMINI_API_KEY || '').trim()
+      : String(sec.amplify_token || '').trim();
+
+    if (!apiKey) {
+      return res.json({
+        ok: false,
+        reason: useGemini
+          ? 'Active AI provider is Google Gemini, but no Gemini API key is configured in Settings.'
+          : 'Active AI provider is Planit Amplify, but no Amplify token is configured in Settings.',
+      });
+    }
+
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    await ensureDiagnosticChartsTables(conn);
+    const esc = (v) => String(v ?? '').replace(/'/g, "''");
+    const rows = await queryAll(
+      conn,
+      `SELECT title, scope_label, config_json, data_json FROM diagnostic_charts WHERE chart_id = '${esc(chartId)}' LIMIT 1`
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ ok: false, reason: 'Saved chart not found.' });
+    }
+    const row = rows[0];
+    const chartTitle = String(row.title || 'Response Time Histogram');
+    const scopeLabel = String(row.scope_label || 'All Applications');
+    const data = JSON.parse(String(row.data_json || '{}'));
+    const apps = Array.isArray(data.apps) ? data.apps : [];
+
+    const appSummaries = apps.map((a) => {
+      const topBins = [...(a.bins || [])]
+        .sort((x, y) => y.count - x.count)
+        .slice(0, 3)
+        .map((b) => `${b.label} ms: ${b.count.toLocaleString()} tx (${b.pct}%)`)
+        .join('; ');
+      const overflowBin = (a.bins || []).find((b) => b.isOverflow);
+      const legendSeries = Array.isArray(a.legendSeries) ? a.legendSeries : [];
+      let legendContribLine = '';
+      if (legendSeries.length > 0 && overflowBin && overflowBin.breakdown) {
+        const topTail = legendSeries
+          .map((ls) => ({ label: ls.label, count: overflowBin.breakdown[ls.key] || 0 }))
+          .filter((x) => x.count > 0)
+          .sort((x, y) => y.count - x.count)
+          .slice(0, 3)
+          .map((x) => `${x.label} (${x.count.toLocaleString()} tx)`)
+          .join(', ');
+        if (topTail) {
+          legendContribLine = `Top ${data.legendBy || 'series'} contributors in overflow tail (${overflowBin.label} ms): ${topTail}`;
+        }
+      }
+      const baseLines = (a.baselines || []).map((b) => {
+        const dP95 = b.p95Ms > 0 ? (((a.p95Ms - b.p95Ms) / b.p95Ms) * 100).toFixed(1) : 'N/A';
+        const bTop = [...(b.bins || [])].sort((x, y) => y.count - x.count)[0];
+        return `  - Baseline ${b.label}: ${b.totalSamples.toLocaleString()} tx, P50 ${Math.round(b.p50Ms)} ms, P95 ${Math.round(b.p95Ms)} ms (Current vs ${b.label}: ${Number(dP95) > 0 ? '+' : ''}${dP95}%), peak bin ${bTop ? `${bTop.label} ms (${bTop.pct}%)` : 'N/A'}`;
+      });
+      return [
+        `Application: ${a.appName} | Samples: ${a.totalSamples.toLocaleString()} | Min: ${Math.round(a.minMs)} ms | Avg: ${Math.round(a.avgMs)} ms | P50: ${Math.round(a.p50Ms)} ms | P90: ${Math.round(a.p90Ms)} ms | P95: ${Math.round(a.p95Ms)} ms | P99: ${Math.round(a.p99Ms)} ms | Max: ${Math.round(a.maxMs)} ms`,
+        `Top Peak Bins (${data.binMs} ms width): ${topBins || 'N/A'}`,
+        overflowBin ? `Overflow Tail (${overflowBin.label} ms): ${overflowBin.count.toLocaleString()} tx (${overflowBin.pct}%)` : 'Overflow Tail: 0 tx',
+        ...(legendContribLine ? [legendContribLine] : []),
+        ...(baseLines.length > 0 ? ['Baseline Comparisons:', ...baseLines] : ['Baseline Comparisons: None (single run)']),
+      ].join('\n');
+    });
+
+    const customNotes = String(req.body?.customNotes || '').trim();
+    const existingParas = Array.isArray(req.body?.existingParagraphs)
+      ? req.body.existingParagraphs.map((p) => String(p || '').trim()).filter(Boolean)
+      : [];
+
+    let prompt = [
+      'You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a Response Time Distribution Histogram in a performance test report.',
+      'STRICT RULES:',
+      '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
+      '- Use plain natural British English. Bold key numbers and bin ranges with **...**.',
+      '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
+      '- Output 1 short opening sentence (distribution shape / modal peak) followed by 2 to 3 concise bullet points starting with "- " covering tail latency, outliers/overflow, and baseline shift (if baselines exist).',
+      '',
+      `Chart Title: ${chartTitle}`,
+      `Scope: ${scopeLabel} | Bin Width: ${data.binMs || 250} ms`,
+      '',
+      appSummaries.join('\n\n'),
+    ].join('\n');
+
+    if (customNotes) {
+      if (existingParas.length > 0) {
+        prompt += `\n\nCURRENT OBSERVATION TO REFINE:\n${existingParas.join('\n')}\n\nENGINEER REFINEMENT NOTES (MUST incorporate cleanly):\n${customNotes}`;
+      } else {
+        prompt += `\n\nADDITIONAL ENGINEER NOTES TO INCORPORATE:\n${customNotes}`;
+      }
+    }
+
+    let rawText = '';
+    if (useGemini) {
+      const endpoint = effectiveUrl.includes(':generateContent')
+        ? effectiveUrl.replace('{model}', aiModel)
+        : `${effectiveUrl.replace(/\/+$/, '')}/${aiModel}:generateContent`;
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.25 },
+        }),
+        signal: AbortSignal.timeout(35000),
+      });
+      if (!resp.ok) {
+        return res.json({ ok: false, reason: `Gemini API returned HTTP ${resp.status}.` });
+      }
+      const d = await resp.json();
+      rawText = String(d?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+    } else {
+      const resp = await fetch(effectiveUrl, {
+        method: 'POST',
+        headers: { accept: '*/*', token: apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_id: aiModel,
+          messages: [{ role: 'user', content: prompt }],
+          parameters: { temperature: 0.25 },
+        }),
+        signal: AbortSignal.timeout(35000),
+      });
+      if (!resp.ok) {
+        return res.json({ ok: false, reason: `Amplify API returned HTTP ${resp.status}.` });
+      }
+      const d = await resp.json();
+      rawText = String(d?.assistant_resp || '').trim();
+    }
+
+    rawText = stripAiReasoningBlocks(rawText);
+    const paragraphs = parseObservationLines(rawText);
+    if (paragraphs.length === 0) {
+      return res.json({ ok: false, reason: 'AI provider returned an empty observation.' });
+    }
+
+    const updatedAt = new Date().toISOString();
+    const observation = {
+      provider: useGemini ? 'Google Gemini' : 'Planit Amplify',
+      model: aiModel,
+      paragraphs,
+      updatedBy: req.adminUser || 'admin',
+      updatedAt,
+    };
+
+    await conn.run(`
+      UPDATE diagnostic_charts
+      SET observation_json = '${esc(JSON.stringify(observation))}', updated_at = CURRENT_TIMESTAMP
+      WHERE chart_id = '${esc(chartId)}'
+    `);
+    await conn.run('CHECKPOINT;');
+    return res.json({ ok: true, chartId, observation });
+  } catch (err) {
+    console.error('[dashboard-api] AI chart observation failed:', err.message);
+    return res.json({ ok: false, reason: err?.message || 'AI observation generation failed.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+// ============================================================
+// ADMIN CHART STUDIO — WHITELISTED DUCKDB QUERY ENGINE (LAB)
+// ============================================================
+
+app.post('/api/chart-studio/values', requireAdmin, async (req, res) => {
+  const { dbPath, excludedLabels, includedLabels } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+  const body = req.body || {};
+  const applyGlobalFilters = body.applyGlobalFilters !== false;
+  const rawRunIds = (Array.isArray(body.runIds) ? body.runIds : [])
+    .map((id) => String(id || '').replace(/^vault-(jmeter|neoload)-/i, '').trim())
+    .filter(Boolean);
+  if (rawRunIds.length === 0) {
+    return res.json({
+      ok: true,
+      values: { run_id: [], app_name: [], scenario: [], transaction: [], response_code: [], success: [] },
+    });
+  }
+
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    conn = await instance.connect();
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    const tbl = tbls.includes('performance_history')
+      ? 'performance_history'
+      : tbls.find((t) => t.startsWith('performance_history_'));
+    if (!tbl) {
+      return res.json({
+        ok: true,
+        values: { run_id: [], app_name: [], scenario: [], transaction: [], response_code: [], success: [] },
+      });
+    }
+
+    const colSet = new Set((await queryAll(conn, `DESCRIBE ${tbl}`)).map((r) => String(r.column_name)));
+    const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
+    const dimExprs = {
+      run_id: "CONCAT('#', CAST(run_id AS VARCHAR))",
+      app_name: "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')",
+      scenario: "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')",
+      transaction: "COALESCE(NULLIF(TRIM(CAST(label AS VARCHAR)), ''), 'Unknown')",
+      response_code: colSet.has('responseCode')
+        ? "COALESCE(NULLIF(REGEXP_REPLACE(CAST(responseCode AS VARCHAR), '\\.0$', ''), ''), 'N/A')"
+        : "'N/A'",
+      success: `CASE WHEN (${isPassExpr}) THEN 'Pass' ELSE 'Fail' END`,
+    };
+
+    const runListSql = rawRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    let where = `CAST(run_id AS VARCHAR) IN (${runListSql}) AND elapsed IS NOT NULL`;
+    for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
+      where += ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`;
+    }
+    if (applyGlobalFilters) {
+      if (excludedLabels.length > 0) {
+        where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
+      }
+      where += buildInclusionSqlClause(includedLabels);
+    }
+
+    const keys = Object.keys(dimExprs);
+    const results = await Promise.all(
+      keys.map((k) => {
+        const orderSql =
+          k === 'run_id'
+            ? 'MAX(timestamp) DESC NULLS LAST, MAX(sequence_num) DESC'
+            : 'c DESC';
+        return queryAll(
+          conn,
+          `SELECT ${dimExprs[k]} AS v, COUNT(*) AS c FROM ${tbl} WHERE ${where} GROUP BY 1 ORDER BY ${orderSql} LIMIT 200`
+        );
+      })
+    );
+    const values = {};
+    keys.forEach((k, idx) => {
+      values[k] = results[idx].map((r) => String(r.v ?? '')).filter(Boolean);
+    });
+    return res.json({ ok: true, values });
+  } catch (err) {
+    console.error('[dashboard-api] Chart Studio values failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to load dimension values.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
+  const startedAt = Date.now();
+  const { dbPath, excludedLabels, includedLabels, timezone } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+
+  const body = req.body || {};
+  const chartType = ['grouped-bar', 'stacked-bar', 'line', 'area', 'scatter'].includes(body.chartType)
+    ? body.chartType
+    : 'grouped-bar';
+  const DIM_IDS = new Set([
+    'run_id',
+    'app_name',
+    'scenario',
+    'transaction',
+    'response_code',
+    'success',
+    'time_bucket',
+    'rt_bin',
+  ]);
+  const MEASURE_IDS = new Set([
+    'tx_count',
+    'elapsed',
+    'error_rate',
+    'error_count',
+    'bytes',
+    'sent_bytes',
+    'latency',
+    'connect',
+    'active_vus',
+  ]);
+  const DIM_LABELS = {
+    run_id: 'Test ID',
+    app_name: 'Application',
+    scenario: 'Scenario',
+    transaction: 'Transaction',
+    response_code: 'HTTP Status',
+    success: 'Pass / Fail',
+    time_bucket: 'Time (1m)',
+    rt_bin: 'RT Bin (ms)',
+  };
+  const MEASURE_META = {
+    tx_count: { label: 'Transaction Count', unit: 'tx', supportsAgg: false },
+    elapsed: { label: 'Response Time', unit: 'ms', supportsAgg: true },
+    error_rate: { label: 'Error Rate', unit: '%', supportsAgg: false },
+    error_count: { label: 'Error Count', unit: 'err', supportsAgg: false },
+    bytes: { label: 'Bytes Received', unit: 'B', supportsAgg: true },
+    sent_bytes: { label: 'Bytes Sent', unit: 'B', supportsAgg: true },
+    latency: { label: 'Latency (TTFB)', unit: 'ms', supportsAgg: true },
+    connect: { label: 'Connect Time', unit: 'ms', supportsAgg: true },
+    active_vus: { label: 'Active VUs', unit: 'VUs', supportsAgg: false },
+  };
+
+  const normalizeShelf = (arr) => {
+    const dims = [];
+    const measures = [];
+    const seenDim = new Set();
+    const seenMeas = new Set();
+    for (const item of Array.isArray(arr) ? arr : []) {
+      const id = String(item?.id || '').trim();
+      if (!id) continue;
+      if (DIM_IDS.has(id) && !seenDim.has(id) && dims.length < 3) {
+        seenDim.add(id);
+        dims.push(id);
+      } else if (MEASURE_IDS.has(id)) {
+        const agg = String(item?.agg || 'p95').toLowerCase();
+        const mk = `${id}:${agg}`;
+        if (!seenMeas.has(mk) && measures.length < 3) {
+          seenMeas.add(mk);
+          measures.push({ id, agg });
+        }
+      }
+    }
+    return { dims, measures };
+  };
+
+  const colShelf = normalizeShelf(body.columns);
+  const rowShelf = normalizeShelf(body.rows);
+  const colorField = body.colorField && DIM_IDS.has(String(body.colorField).trim())
+    ? String(body.colorField).trim()
+    : null;
+  const parsedBin = Math.round(Number(body.binMs));
+  const binMs = Number.isFinite(parsedBin) ? Math.min(10000, Math.max(10, parsedBin)) : 250;
+  const parsedTopN = Math.round(Number(body.topN));
+  const topN = Number.isFinite(parsedTopN) && parsedTopN > 0 ? Math.min(200, parsedTopN) : 20;
+  const sortDir = body.sortDir === 'asc' || body.sortDir === 'label' ? body.sortDir : 'desc';
+  const applyGlobalFilters = body.applyGlobalFilters !== false;
+
+  const rawRunIds = (Array.isArray(body.runIds) ? body.runIds : [])
+    .map((id) => String(id || '').replace(/^vault-(jmeter|neoload)-/i, '').trim())
+    .filter(Boolean);
+
+  if (rawRunIds.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Select at least one Test ID.' });
+  }
+  if (
+    colShelf.dims.length + colShelf.measures.length === 0 ||
+    rowShelf.dims.length + rowShelf.measures.length === 0
+  ) {
+    return res.status(400).json({ ok: false, error: 'Drop fields onto both Columns and Rows.' });
+  }
+
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    conn = await instance.connect();
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    const tbl = tbls.includes('performance_history')
+      ? 'performance_history'
+      : tbls.find((t) => t.startsWith('performance_history_'));
+    if (!tbl) {
+      return res.json({ ok: true, mode: chartType, series: [], panels: [], rawRows: [], generatedSql: '', elapsedMs: 0 });
+    }
+
+    const colSet = new Set((await queryAll(conn, `DESCRIBE ${tbl}`)).map((r) => String(r.column_name)));
+    const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
+    const dimExprMap = {
+      run_id: "CONCAT('#', CAST(run_id AS VARCHAR))",
+      app_name: "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')",
+      scenario: "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')",
+      transaction: "COALESCE(NULLIF(TRIM(CAST(label AS VARCHAR)), ''), 'Unknown')",
+      response_code: colSet.has('responseCode')
+        ? "COALESCE(NULLIF(REGEXP_REPLACE(CAST(responseCode AS VARCHAR), '\\.0$', ''), ''), 'N/A')"
+        : "'N/A'",
+      success: `CASE WHEN (${isPassExpr}) THEN 'Pass' ELSE 'Fail' END`,
+      time_bucket: "CAST(FLOOR(epoch(timestamp) / 60) * 60 AS BIGINT)",
+      rt_bin: `CAST(FLOOR(GREATEST(elapsed, 0) / ${binMs}) * ${binMs} AS BIGINT)`,
+    };
+
+    const buildMeasureExpr = (field, agg) => {
+      const safeAgg = ['avg', 'p50', 'p90', 'p95', 'p99', 'max', 'min', 'sum', 'count'].includes(agg)
+        ? agg
+        : 'avg';
+      const wrapCol = (colExpr) => {
+        if (safeAgg === 'sum') return `ROUND(SUM(${colExpr}), 1)`;
+        if (safeAgg === 'max') return `ROUND(MAX(${colExpr}), 1)`;
+        if (safeAgg === 'min') return `ROUND(MIN(${colExpr}), 1)`;
+        if (safeAgg === 'p50') return `ROUND(QUANTILE_CONT(${colExpr}, 0.50), 1)`;
+        if (safeAgg === 'p90') return `ROUND(QUANTILE_CONT(${colExpr}, 0.90), 1)`;
+        if (safeAgg === 'p95') return `ROUND(QUANTILE_CONT(${colExpr}, 0.95), 1)`;
+        if (safeAgg === 'p99') return `ROUND(QUANTILE_CONT(${colExpr}, 0.99), 1)`;
+        if (safeAgg === 'count') return 'COUNT(*)';
+        return `ROUND(AVG(${colExpr}), 1)`;
+      };
+      switch (field) {
+        case 'tx_count':
+          return 'COUNT(*)';
+        case 'error_count':
+          return `SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END)`;
+        case 'error_rate':
+          return `ROUND(100.0 * SUM(CASE WHEN NOT (${isPassExpr}) THEN 1 ELSE 0 END) / GREATEST(COUNT(*), 1), 2)`;
+        case 'elapsed':
+          return wrapCol('GREATEST(elapsed, 0)');
+        case 'bytes':
+          return colSet.has('bytes') ? wrapCol('COALESCE(bytes, 0)') : '0';
+        case 'sent_bytes':
+          return colSet.has('sentBytes') ? wrapCol('COALESCE(sentBytes, 0)') : '0';
+        case 'latency':
+          return colSet.has('Latency') ? wrapCol('COALESCE(Latency, 0)') : '0';
+        case 'connect':
+          return colSet.has('Connect') ? wrapCol('COALESCE(Connect, 0)') : '0';
+        case 'active_vus':
+          return colSet.has('allThreads') ? 'COALESCE(MAX(TRY_CAST(allThreads AS INTEGER)), 0)' : '0';
+        default:
+          return null;
+      }
+    };
+
+    const runListSql = rawRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    let where = `CAST(run_id AS VARCHAR) IN (${runListSql}) AND elapsed IS NOT NULL`;
+    for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
+      where += ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`;
+    }
+    if (applyGlobalFilters) {
+      if (excludedLabels.length > 0) {
+        where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
+      }
+      where += buildInclusionSqlClause(includedLabels);
+    }
+
+    // Apply inline Dimension pill filters (strictly whitelisted)
+    const rawFilters = body.filters && typeof body.filters === 'object' ? body.filters : {};
+    const FILTERABLE_DIMS = ['run_id', 'app_name', 'scenario', 'transaction', 'response_code', 'success'];
+    for (const dk of FILTERABLE_DIMS) {
+      const f = rawFilters[dk];
+      if (!f || !Array.isArray(f.values) || f.values.length === 0) continue;
+      const mode = f.mode === 'exclude' ? 'exclude' : 'include';
+      where += buildSqlFilterClause(dimExprMap[dk], f.values, mode);
+    }
+
+    const STUDIO_PALETTE = [
+      '#06B6D4',
+      '#A855F7',
+      '#F59E0B',
+      '#10B981',
+      '#EC4899',
+      '#6366F1',
+      '#14B8A6',
+      '#F97316',
+    ];
+
+    const fmtMeasureLabel = (m) => {
+      const meta = MEASURE_META[m.id] || { label: m.id, unit: '', supportsAgg: false };
+      const prefix = meta.supportsAgg ? `${m.agg.toUpperCase()} ` : '';
+      const suffix = meta.unit && !meta.label.includes(`(${meta.unit})`) && meta.unit !== 'tx' && meta.unit !== 'err'
+        ? ` (${meta.unit})`
+        : '';
+      return `${prefix}${meta.label}${suffix}`;
+    };
+
+    const fmtDimVal = (fieldId, rawVal) => {
+      if (fieldId === 'rt_bin') {
+        const n = toNum(rawVal, 0);
+        return `${n.toLocaleString()}–${(n + binMs).toLocaleString()}`;
+      }
+      if (fieldId === 'time_bucket') {
+        return formatHm(toNum(rawVal, 0), timezone);
+      }
+      return String(rawVal ?? '');
+    };
+
+    const buildSeries = (rows, samplesKey = 'samples') => {
+      const seriesVol = new Map();
+      for (const r of rows) {
+        const sn = String(r.series_name || 'Value');
+        seriesVol.set(sn, (seriesVol.get(sn) || 0) + toNum(r[samplesKey], 1));
+      }
+      const sorted = [...seriesVol.entries()].sort((a, b) => b[1] - a[1]);
+      const top = sorted.slice(0, 8);
+      const nameToKey = new Map();
+      const series = top.map(([label], idx) => {
+        const key = `s${idx}`;
+        nameToKey.set(label, key);
+        return { key, label, color: STUDIO_PALETTE[idx % STUDIO_PALETTE.length] };
+      });
+      if (sorted.length > 8) {
+        series.push({
+          key: 's_other',
+          label: `Other (${sorted.length - 8})`,
+          color: '#64748B',
+        });
+      }
+      return { series, nameToKey };
+    };
+
+    const isScatter =
+      colShelf.measures.length >= 1 &&
+      rowShelf.measures.length >= 1 &&
+      ((colShelf.dims.length === 0 && rowShelf.dims.length === 0) || chartType === 'scatter');
+
+    // ------------------------------------------------------------------
+    // 1. SCATTER MODE (Measure on Columns + Measure on Rows)
+    // ------------------------------------------------------------------
+    if (isScatter) {
+      const xm = colShelf.measures[0];
+      const ym = rowShelf.measures[0];
+      const xMeasure = buildMeasureExpr(xm.id, xm.agg);
+      const yMeasure = buildMeasureExpr(ym.id, ym.agg);
+      const facetDim = colShelf.dims[0] || rowShelf.dims[0] || null;
+      const cExpr = colorField && dimExprMap[colorField] ? dimExprMap[colorField] : "'All'";
+      const sExpr = facetDim && dimExprMap[facetDim] ? dimExprMap[facetDim] : "'All'";
+      const pointLabelExpr = dimExprMap.transaction;
+
+      const sql = `
+        SELECT
+          ${sExpr} AS panel_key,
+          ${cExpr} AS series_name,
+          ${pointLabelExpr} AS point_label,
+          ${xMeasure} AS x_val,
+          ${yMeasure} AS y_val,
+          COUNT(*) AS samples
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY 1, 2, 3
+        ORDER BY samples DESC
+        LIMIT 300
+      `.trim();
+
+      const rows = await queryAll(conn, sql);
+      const { series, nameToKey } = buildSeries(rows);
+      const panelMap = new Map();
+      const rawRows = [];
+      for (const r of rows) {
+        const pk = String(r.panel_key || 'All');
+        const sn = String(r.series_name || 'All');
+        const sk = nameToKey.get(sn) || 's_other';
+        const pt = {
+          x: toNum(r.x_val, 0),
+          y: toNum(r.y_val, 0),
+          label: String(r.point_label || ''),
+          seriesKey: sk,
+          seriesLabel: sn,
+          samples: toNum(r.samples, 0),
+        };
+        if (!panelMap.has(pk)) panelMap.set(pk, []);
+        panelMap.get(pk).push(pt);
+        rawRows.push({
+          ...(facetDim ? { [facetDim]: pk } : {}),
+          ...(colorField ? { series: sn } : {}),
+          transaction: pt.label,
+          [xm.id]: pt.x,
+          [ym.id]: pt.y,
+          samples: pt.samples,
+        });
+      }
+
+      const panels = [...panelMap.entries()].slice(0, 6).map(([panelKey, points]) => ({
+        panelKey,
+        points,
+      }));
+
+      return res.json({
+        ok: true,
+        layout: 'scatter',
+        mode: 'scatter',
+        xLabel: fmtMeasureLabel(xm),
+        yLabel: fmtMeasureLabel(ym),
+        series,
+        panels,
+        rawRows: rawRows.slice(0, 200),
+        generatedSql: sql,
+        elapsedMs: Date.now() - startedAt,
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // 2. HORIZONTAL TABLEAU BAR GRID (Measure(s) on Columns + Dim(s) on Rows)
+    // ------------------------------------------------------------------
+    const isHorizontalGrid = colShelf.measures.length >= 1 && rowShelf.dims.length >= 1;
+    if (isHorizontalGrid) {
+      const rDims = rowShelf.dims;
+      const cMeasures = colShelf.measures;
+      const facetColDim = colShelf.dims.length >= 1 && cMeasures.length === 1 ? colShelf.dims[0] : null;
+      const cExpr = colorField && dimExprMap[colorField] ? dimExprMap[colorField] : "'Value'";
+
+      const selectParts = [
+        ...rDims.map((f, i) => `${dimExprMap[f]} AS r_${i}`),
+        ...(facetColDim ? [`${dimExprMap[facetColDim]} AS facet_col`] : []),
+        `${cExpr} AS series_name`,
+        ...cMeasures.map((m, i) => `${buildMeasureExpr(m.id, m.agg)} AS m_${i}`),
+        'COUNT(*) AS samples',
+      ];
+      const dimColCount = rDims.length + (facetColDim ? 1 : 0) + 1; // + series_name
+      const groupBy = Array.from({ length: dimColCount }, (_, i) => i + 1).join(', ');
+      const orderBy = Array.from({ length: rDims.length }, (_, i) => `${i + 1} ASC`).join(', ');
+
+      const sql = `
+        SELECT
+          ${selectParts.join(',\n          ')}
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY ${groupBy}
+        ORDER BY ${orderBy}
+      `.trim();
+
+      const rows = await queryAll(conn, sql);
+      const { series, nameToKey } = buildSeries(rows);
+
+      // Build tracks: either one per facet_col value (up to 6) OR one per Measure (up to 3)
+      const tracks = [];
+      if (facetColDim) {
+        const facetVals = [...new Set(rows.map((r) => fmtDimVal(facetColDim, r.facet_col)))]
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b))
+          .slice(0, 6);
+        const unit = MEASURE_META[cMeasures[0].id]?.unit || '';
+        const mLabel = fmtMeasureLabel(cMeasures[0]);
+        for (const fv of facetVals) {
+          tracks.push({ key: `f:${fv}`, label: fv, subtitle: mLabel, unit, measureIdx: 0, facetVal: fv, maxVal: 0 });
+        }
+      } else {
+        cMeasures.forEach((m, idx) => {
+          tracks.push({
+            key: `m:${idx}`,
+            label: fmtMeasureLabel(m),
+            subtitle: '',
+            unit: MEASURE_META[m.id]?.unit || '',
+            measureIdx: idx,
+            facetVal: null,
+            maxVal: 0,
+          });
+        });
+      }
+
+      // Accumulate rows by rowKey
+      const rowMap = new Map(); // rowKey -> { cols, rawParts, sortTotal, numKey, trackValues }
+      const rawRows = [];
+      for (const r of rows) {
+        const rawParts = rDims.map((f, i) => (f === 'rt_bin' ? String(toNum(r[`r_${i}`], 0)) : String(r[`r_${i}`] ?? '')));
+        const fmtParts = rDims.map((f, i) => fmtDimVal(f, r[`r_${i}`]));
+        const rowKey = rawParts.join('\u001f');
+        const sn = String(r.series_name || 'Value');
+        const sk = nameToKey.get(sn) || 's_other';
+
+        if (!rowMap.has(rowKey)) {
+          rowMap.set(rowKey, {
+            rowKey,
+            cols: fmtParts,
+            sortTotal: 0,
+            numKey: rDims.length === 1 && rDims[0] === 'rt_bin' ? Number(rawParts[0]) : 0,
+            trackValues: {},
+          });
+        }
+        const entry = rowMap.get(rowKey);
+        entry.sortTotal += toNum(r.m_0, 0);
+
+        if (facetColDim) {
+          const fv = fmtDimVal(facetColDim, r.facet_col);
+          const tk = `f:${fv}`;
+          if (!entry.trackValues[tk]) entry.trackValues[tk] = {};
+          entry.trackValues[tk][sk] = Number(((entry.trackValues[tk][sk] || 0) + toNum(r.m_0, 0)).toFixed(2));
+        } else {
+          cMeasures.forEach((_, idx) => {
+            const tk = `m:${idx}`;
+            if (!entry.trackValues[tk]) entry.trackValues[tk] = {};
+            entry.trackValues[tk][sk] = Number(((entry.trackValues[tk][sk] || 0) + toNum(r[`m_${idx}`], 0)).toFixed(2));
+          });
+        }
+
+        const rawObj = {};
+        rDims.forEach((f, i) => { rawObj[f] = fmtParts[i]; });
+        if (facetColDim) rawObj[facetColDim] = fmtDimVal(facetColDim, r.facet_col);
+        if (colorField) rawObj.series = sn;
+        cMeasures.forEach((m, i) => { rawObj[fmtMeasureLabel(m)] = toNum(r[`m_${i}`], 0); });
+        rawObj.samples = toNum(r.samples, 0);
+        rawRows.push(rawObj);
+      }
+
+      // Rank topN rows
+      let selectedRows = [...rowMap.values()];
+      if (rDims.length === 1 && rDims[0] === 'rt_bin') {
+        selectedRows.sort((a, b) => a.numKey - b.numKey);
+        selectedRows = selectedRows.slice(0, 60);
+      } else if (rDims.length === 1 && rDims[0] === 'time_bucket') {
+        selectedRows.sort((a, b) => a.cols[0].localeCompare(b.cols[0]));
+      } else if (sortDir === 'label') {
+        selectedRows.sort((a, b) => a.cols.join(' | ').localeCompare(b.cols.join(' | ')));
+        selectedRows = selectedRows.slice(0, topN);
+      } else if (sortDir === 'asc') {
+        selectedRows.sort((a, b) => a.sortTotal - b.sortTotal);
+        selectedRows = selectedRows.slice(0, topN);
+      } else {
+        selectedRows.sort((a, b) => b.sortTotal - a.sortTotal);
+        selectedRows = selectedRows.slice(0, topN);
+      }
+
+      // Contiguous hierarchical grouping so outer Tableau cells merge cleanly!
+      if (rDims.length >= 2) {
+        const groupTotals0 = new Map();
+        const groupTotals1 = new Map();
+        for (const row of selectedRows) {
+          const g0 = row.cols[0];
+          groupTotals0.set(g0, (groupTotals0.get(g0) || 0) + row.sortTotal);
+          if (rDims.length >= 3) {
+            const g1 = `${g0}\u001f${row.cols[1]}`;
+            groupTotals1.set(g1, (groupTotals1.get(g1) || 0) + row.sortTotal);
+          }
+        }
+        selectedRows.sort((a, b) => {
+          if (a.cols[0] !== b.cols[0]) {
+            if (sortDir === 'label') return a.cols[0].localeCompare(b.cols[0]);
+            if (sortDir === 'asc') return (groupTotals0.get(a.cols[0]) || 0) - (groupTotals0.get(b.cols[0]) || 0);
+            return (groupTotals0.get(b.cols[0]) || 0) - (groupTotals0.get(a.cols[0]) || 0);
+          }
+          if (rDims.length >= 3 && a.cols[1] !== b.cols[1]) {
+            const ka = `${a.cols[0]}\u001f${a.cols[1]}`;
+            const kb = `${b.cols[0]}\u001f${b.cols[1]}`;
+            if (sortDir === 'label') return a.cols[1].localeCompare(b.cols[1]);
+            if (sortDir === 'asc') return (groupTotals1.get(ka) || 0) - (groupTotals1.get(kb) || 0);
+            return (groupTotals1.get(kb) || 0) - (groupTotals1.get(ka) || 0);
+          }
+          if (sortDir === 'label') return (a.cols[rDims.length - 1] || '').localeCompare(b.cols[rDims.length - 1] || '');
+          if (sortDir === 'asc') return a.sortTotal - b.sortTotal;
+          return b.sortTotal - a.sortTotal;
+        });
+      }
+
+      // Compute track max values (accounting for stacked vs grouped)
+      const isStacked = chartType === 'stacked-bar';
+      for (const tr of tracks) {
+        let maxV = 0;
+        for (const row of selectedRows) {
+          const vals = row.trackValues[tr.key] || {};
+          if (isStacked) {
+            const sum = series.reduce((acc, s) => acc + Number(vals[s.key] || 0), 0);
+            if (sum > maxV) maxV = sum;
+          } else {
+            for (const s of series) {
+              const v = Number(vals[s.key] || 0);
+              if (v > maxV) maxV = v;
+            }
+          }
+        }
+        tr.maxVal = maxV;
+      }
+
+      return res.json({
+        ok: true,
+        layout: 'horizontal-grid',
+        mode: isStacked ? 'stacked-bar' : 'grouped-bar',
+        rowDimHeaders: rDims.map((f) => DIM_LABELS[f] || f),
+        isFacetTracks: Boolean(facetColDim),
+        tracks: tracks.map(({ key, label, subtitle, unit, maxVal }) => ({ key, label, subtitle, unit, maxVal })),
+        series,
+        gridRows: selectedRows.map(({ rowKey, cols, trackValues }) => ({ rowKey, cols, trackValues })),
+        rawRows: rawRows.slice(0, 200),
+        generatedSql: sql,
+        elapsedMs: Date.now() - startedAt,
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // 3. VERTICAL CHARTS (Dim(s) on Columns + Measure(s) on Rows)
+    // ------------------------------------------------------------------
+    const isVerticalCharts = rowShelf.measures.length >= 1 && colShelf.dims.length >= 1;
+    if (!isVerticalCharts) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Combine Dimensions (blue) and Measures (green) across Columns and Rows — or place a Measure on both for Scatter.',
+      });
+    }
+
+    const cDims = colShelf.dims;
+    const rMeasures = rowShelf.measures;
+    const facetRowDim = rowShelf.dims.length >= 1 && rMeasures.length === 1 ? rowShelf.dims[0] : null;
+    const hasColPanes = cDims.length >= 2;
+    const innerColStart = hasColPanes ? 1 : 0;
+    const innerCols = cDims.slice(innerColStart);
+    const singleInnerField = innerCols.length === 1 ? innerCols[0] : null;
+    const cExpr = colorField && dimExprMap[colorField] ? dimExprMap[colorField] : "'Value'";
+
+    const selectParts = [
+      ...(facetRowDim ? [`${dimExprMap[facetRowDim]} AS facet_row`] : []),
+      ...cDims.map((f, i) => `${dimExprMap[f]} AS c_${i}`),
+      `${cExpr} AS series_name`,
+      ...rMeasures.map((m, i) => `${buildMeasureExpr(m.id, m.agg)} AS m_${i}`),
+      'COUNT(*) AS samples',
+    ];
+    const dimColCount = (facetRowDim ? 1 : 0) + cDims.length + 1;
+    const groupBy = Array.from({ length: dimColCount }, (_, i) => i + 1).join(', ');
+    const orderBy = Array.from({ length: (facetRowDim ? 1 : 0) + cDims.length }, (_, i) => `${i + 1} ASC`).join(', ');
+
+    const sql = `
+      SELECT
+        ${selectParts.join(',\n        ')}
+      FROM ${tbl}
+      WHERE ${where}
+      GROUP BY ${groupBy}
+      ORDER BY ${orderBy}
+    `.trim();
+
+    const rows = await queryAll(conn, sql);
+    const { series, nameToKey } = buildSeries(rows);
+
+    // Determine stacked bands: either one per facet_row value (up to 6) OR one per Measure (up to 3)
+    const bandSpecs = [];
+    if (facetRowDim) {
+      const fVals = [...new Set(rows.map((r) => fmtDimVal(facetRowDim, r.facet_row)))]
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b))
+        .slice(0, 6);
+      const mLabel = fmtMeasureLabel(rMeasures[0]);
+      const unit = MEASURE_META[rMeasures[0].id]?.unit || '';
+      for (const fv of fVals) {
+        bandSpecs.push({ bandKey: `f:${fv}`, bandLabel: `${fv} · ${mLabel}`, unit, measureIdx: 0, facetVal: fv });
+      }
+    } else {
+      rMeasures.forEach((m, idx) => {
+        bandSpecs.push({
+          bandKey: `m:${idx}`,
+          bandLabel: fmtMeasureLabel(m),
+          unit: MEASURE_META[m.id]?.unit || '',
+          measureIdx: idx,
+          facetVal: null,
+        });
+      });
+    }
+
+    // Rank categories per column pane (when hasColPanes) or globally (when single col dim)
+    const panelXTotals = new Map(); // panelKey -> Map<xKey, { total, label, numKey }>
+    const globalXTotals = new Map();
+
+    for (const r of rows) {
+      const pk = hasColPanes ? fmtDimVal(cDims[0], r.c_0) : 'All';
+      const rawParts = [];
+      const fmtParts = [];
+      for (let i = innerColStart; i < cDims.length; i++) {
+        const f = cDims[i];
+        rawParts.push(f === 'rt_bin' ? String(toNum(r[`c_${i}`], 0)) : String(r[`c_${i}`] ?? ''));
+        fmtParts.push(fmtDimVal(f, r[`c_${i}`]));
+      }
+      const xKey = rawParts.join('\u001f');
+      const xLabel = fmtParts.join(' › ');
+      const numKey =
+        singleInnerField === 'rt_bin' || singleInnerField === 'time_bucket' ? Number(rawParts[0]) : 0;
+      const m0 = toNum(r.m_0, 0);
+
+      const gPrev = globalXTotals.get(xKey);
+      globalXTotals.set(xKey, { total: (gPrev?.total || 0) + m0, label: xLabel, numKey });
+
+      if (!panelXTotals.has(pk)) panelXTotals.set(pk, new Map());
+      const pMap = panelXTotals.get(pk);
+      const pPrev = pMap.get(xKey);
+      pMap.set(xKey, { total: (pPrev?.total || 0) + m0, label: xLabel, numKey });
+    }
+
+    const sortAndSlice = (tMap) => {
+      let entries = [...tMap.entries()];
+      if (singleInnerField === 'rt_bin') {
+        entries.sort((a, b) => a[1].numKey - b[1].numKey);
+        if (entries.length > 60) entries = entries.slice(0, 60);
+      } else if (singleInnerField === 'time_bucket') {
+        entries.sort((a, b) => a[1].numKey - b[1].numKey);
+      } else if (sortDir === 'label') {
+        entries.sort((a, b) => a[1].label.localeCompare(b[1].label));
+        entries = entries.slice(0, topN);
+      } else if (sortDir === 'asc') {
+        entries.sort((a, b) => a[1].total - b[1].total);
+        entries = entries.slice(0, topN);
+      } else {
+        entries.sort((a, b) => b[1].total - a[1].total);
+        entries = entries.slice(0, topN);
+      }
+      return entries;
+    };
+
+    const panelKeys = hasColPanes
+      ? [...panelXTotals.keys()].sort((a, b) => a.localeCompare(b)).slice(0, 8)
+      : ['All'];
+
+    const panelOrdered = new Map();
+    const panelAllowed = new Map();
+    if (hasColPanes) {
+      for (const pk of panelKeys) {
+        const ord = sortAndSlice(panelXTotals.get(pk) || new Map());
+        panelOrdered.set(pk, ord);
+        panelAllowed.set(pk, new Set(ord.map(([k]) => k)));
+      }
+    } else {
+      const ord = sortAndSlice(globalXTotals);
+      panelOrdered.set('All', ord);
+      panelAllowed.set('All', new Set(ord.map(([k]) => k)));
+    }
+
+    // Pivot: bandKey -> panelKey -> xKey -> seriesKey -> val
+    const bandBuckets = new Map();
+    for (const bs of bandSpecs) bandBuckets.set(bs.bandKey, new Map());
+
+    const rawRows = [];
+    for (const r of rows) {
+      const pk = hasColPanes ? fmtDimVal(cDims[0], r.c_0) : 'All';
+      if (!panelAllowed.has(pk)) continue;
+      const rawParts = [];
+      for (let i = innerColStart; i < cDims.length; i++) {
+        const f = cDims[i];
+        rawParts.push(f === 'rt_bin' ? String(toNum(r[`c_${i}`], 0)) : String(r[`c_${i}`] ?? ''));
+      }
+      const xKey = rawParts.join('\u001f');
+      if (!panelAllowed.get(pk).has(xKey)) continue;
+
+      const sn = String(r.series_name || 'Value');
+      const sk = nameToKey.get(sn) || 's_other';
+
+      if (facetRowDim) {
+        const fv = fmtDimVal(facetRowDim, r.facet_row);
+        const bk = `f:${fv}`;
+        if (bandBuckets.has(bk)) {
+          const pBuckets = bandBuckets.get(bk);
+          if (!pBuckets.has(pk)) pBuckets.set(pk, new Map());
+          const xMap = pBuckets.get(pk);
+          if (!xMap.has(xKey)) xMap.set(xKey, {});
+          const cell = xMap.get(xKey);
+          cell[sk] = Number(((cell[sk] || 0) + toNum(r.m_0, 0)).toFixed(2));
+        }
+      } else {
+        rMeasures.forEach((_, idx) => {
+          const bk = `m:${idx}`;
+          const pBuckets = bandBuckets.get(bk);
+          if (!pBuckets.has(pk)) pBuckets.set(pk, new Map());
+          const xMap = pBuckets.get(pk);
+          if (!xMap.has(xKey)) xMap.set(xKey, {});
+          const cell = xMap.get(xKey);
+          cell[sk] = Number(((cell[sk] || 0) + toNum(r[`m_${idx}`], 0)).toFixed(2));
+        });
+      }
+
+      const rawObj = {};
+      if (facetRowDim) rawObj[facetRowDim] = fmtDimVal(facetRowDim, r.facet_row);
+      cDims.forEach((f, i) => { rawObj[f] = fmtDimVal(f, r[`c_${i}`]); });
+      if (colorField) rawObj.series = sn;
+      rMeasures.forEach((m, i) => { rawObj[fmtMeasureLabel(m)] = toNum(r[`m_${i}`], 0); });
+      rawObj.samples = toNum(r.samples, 0);
+      rawRows.push(rawObj);
+    }
+
+    const mode = chartType === 'scatter' ? 'grouped-bar' : chartType;
+    const rowBands = bandSpecs.map((bs) => {
+      const pBuckets = bandBuckets.get(bs.bandKey) || new Map();
+      let bandMax = 0;
+      const panels = panelKeys.map((pk) => {
+        const xMap = pBuckets.get(pk) || new Map();
+        const orderedEntries = panelOrdered.get(pk) || [];
+        const panelRows = orderedEntries.map(([xKey, meta]) => {
+          const cell = xMap.get(xKey) || {};
+          const rowObj = { x: meta.label };
+          let stackSum = 0;
+          for (const s of series) {
+            const v = cell[s.key] ?? 0;
+            rowObj[s.key] = v;
+            if (mode === 'stacked-bar') stackSum += v;
+            else if (v > bandMax) bandMax = v;
+          }
+          if (mode === 'stacked-bar' && stackSum > bandMax) bandMax = stackSum;
+          return rowObj;
+        });
+        return { panelKey: pk, rows: panelRows };
+      });
+      return {
+        bandKey: bs.bandKey,
+        bandLabel: bs.bandLabel,
+        unit: bs.unit,
+        maxVal: bandMax,
+        panels,
+      };
+    });
+
+    return res.json({
+      ok: true,
+      layout: 'vertical-charts',
+      mode,
+      isFacetBands: Boolean(facetRowDim),
+      hasColPanes,
+      series,
+      rowBands,
+      rawRows: rawRows.slice(0, 200),
+      generatedSql: sql,
+      elapsedMs: Date.now() - startedAt,
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Chart Studio query failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Chart Studio query failed.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
   }
 });
 
@@ -2440,6 +4013,7 @@ function buildSettingsPayload() {
       project: String(cfg?.params?.project ?? ''),
       version: String(cfg?.params?.version ?? 'v2.0'),
       reportTheme: String(cfg?.params?.report_theme ?? 'cyber-slate') === 'light' ? 'light' : 'cyber-slate',
+      sourceTimezone: String(cfg?.timezone?.source_timezone ?? 'UTC'),
       displayTimezone: String(cfg?.timezone?.display_timezone ?? 'Pacific/Auckland'),
       showTimezoneAbbr: cfg?.timezone?.show_timezone_abbr !== false,
       databasePath: String(cfg?.database_path ?? 'Data/Performance_Vault.db'),
@@ -2519,7 +4093,12 @@ app.put('/api/settings', requireAdmin, (req, res) => {
         cfg.params.report_theme = g.reportTheme === 'light' ? 'light' : 'cyber-slate';
       }
       cfg.timezone = cfg.timezone && typeof cfg.timezone === 'object' ? cfg.timezone : { source_timezone: 'UTC' };
-      if (g.displayTimezone !== undefined) cfg.timezone.display_timezone = String(g.displayTimezone);
+      if (g.sourceTimezone !== undefined && String(g.sourceTimezone).trim()) {
+        cfg.timezone.source_timezone = String(g.sourceTimezone).trim();
+      }
+      if (g.displayTimezone !== undefined && String(g.displayTimezone).trim()) {
+        cfg.timezone.display_timezone = String(g.displayTimezone).trim();
+      }
       if (g.showTimezoneAbbr !== undefined) cfg.timezone.show_timezone_abbr = Boolean(g.showTimezoneAbbr);
       if (g.databasePath && String(g.databasePath).trim()) cfg.database_path = String(g.databasePath).trim();
       if (g.slaFilePath && String(g.slaFilePath).trim()) cfg.sla_file_path = String(g.slaFilePath).trim();

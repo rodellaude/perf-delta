@@ -1,0 +1,482 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Loader2,
+  MessageSquarePlus,
+  Pencil,
+  PieChart,
+  PlusCircle,
+  Save,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { AppHistogramCard } from './DiagnosticChartsView';
+import { PerformanceTestRun } from '../types/performance';
+import { ChartObservationPayload, SavedDiagnosticChart } from '../utils/offlineData';
+
+interface CustomChartsViewProps {
+  run: PerformanceTestRun;
+  charts: SavedDiagnosticChart[];
+  showInReport: boolean;
+  isAdmin: boolean;
+  offlineMode: boolean;
+  theme: 'dark' | 'light';
+  onToggleShowInReport: (next: boolean) => Promise<void>;
+  onDeleteChart: (chartId: string) => Promise<void>;
+  onUpdateObservation: (chartId: string, obs: ChartObservationPayload | null) => void;
+  onOpenBuilder: () => void;
+}
+
+function shortRunCode(r: PerformanceTestRun): string {
+  const m = r.name.match(/#([^\s]+)$/);
+  return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
+}
+
+function renderBoldText(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*.*?\*\*)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('**') && part.endsWith('**') ? (
+      <strong key={idx} className="font-semibold text-[#F9FAFB]">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
+
+const ChartObservationPanel: React.FC<{
+  chart: SavedDiagnosticChart;
+  isAdmin: boolean;
+  offlineMode: boolean;
+  onUpdateObservation: (chartId: string, obs: ChartObservationPayload | null) => void;
+}> = ({ chart, isAdmin, offlineMode, onUpdateObservation }) => {
+  const obs = chart.observation ?? null;
+  const canEdit = isAdmin && !offlineMode;
+
+  const [loadingAi, setLoadingAi] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editText, setEditText] = useState('');
+  const [savingManual, setSavingManual] = useState(false);
+  const [showRefine, setShowRefine] = useState(false);
+  const [refineNotes, setRefineNotes] = useState('');
+
+  if (!obs && !canEdit) return null;
+
+  const startEditing = () => {
+    setEditText((obs?.paragraphs || []).join('\n'));
+    setShowRefine(false);
+    setAiError(null);
+    setIsEditing(true);
+  };
+
+  const handleSaveManual = async () => {
+    setSavingManual(true);
+    setAiError(null);
+    try {
+      const paragraphs = editText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const res = await fetch(
+        `/api/diagnostic-charts/${encodeURIComponent(chart.chartId)}/observation`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paragraphs }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      onUpdateObservation(chart.chartId, data.observation ?? null);
+      setIsEditing(false);
+    } catch (err: unknown) {
+      setAiError(err instanceof Error ? err.message : 'Failed to save observation.');
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
+  const handleGenerateAi = async (notes?: string) => {
+    setLoadingAi(true);
+    setAiError(null);
+    try {
+      const res = await fetch(
+        `/api/diagnostic-charts/${encodeURIComponent(chart.chartId)}/observation/ai`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customNotes: notes || '',
+            existingParagraphs: notes && obs ? obs.paragraphs : [],
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.reason || data.error || `HTTP ${res.status}`);
+      }
+      onUpdateObservation(chart.chartId, data.observation);
+      setShowRefine(false);
+      setRefineNotes('');
+      setIsEditing(false);
+    } catch (err: unknown) {
+      setAiError(err instanceof Error ? err.message : 'AI observation generation failed.');
+    } finally {
+      setLoadingAi(false);
+    }
+  };
+
+  const renderLines = (lines: string[]) => {
+    const nodes: React.ReactNode[] = [];
+    let bullets: string[] = [];
+    const flush = (key: string) => {
+      if (bullets.length === 0) return;
+      nodes.push(
+        <ul key={key} className="list-disc space-y-1 pl-5 text-xs text-[#D1D5DB]">
+          {bullets.map((b, i) => (
+            <li key={i}>{renderBoldText(b)}</li>
+          ))}
+        </ul>
+      );
+      bullets = [];
+    };
+    lines.forEach((line, idx) => {
+      if (/^[-*•]\s+/.test(line)) {
+        bullets.push(line.replace(/^[-*•]\s+/, '').trim());
+      } else {
+        flush(`b-${idx}`);
+        nodes.push(
+          <p key={`p-${idx}`} className="text-xs leading-relaxed text-[#D1D5DB]">
+            {renderBoldText(line)}
+          </p>
+        );
+      }
+    });
+    flush('b-end');
+    return nodes;
+  };
+
+  return (
+    <div className="border-t border-[#1F2937] bg-[#0B0F19]/45 px-4 py-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#22D3EE]">
+            Observation
+          </span>
+          {obs && (
+            <span className="rounded border border-[#06B6D4]/30 bg-[#06B6D4]/10 px-1.5 py-0.5 text-[9.5px] font-medium text-[#22D3EE]">
+              {obs.provider === 'Manual' ? 'Manual' : `✨ ${obs.provider}`}
+            </span>
+          )}
+          {obs?.updatedBy && (
+            <span className="text-[10px] text-[#9CA3AF]">
+              Updated by {obs.updatedBy}
+              {obs.updatedAt ? ` · ${obs.updatedAt.slice(0, 16).replace('T', ' ')} UTC` : ''}
+            </span>
+          )}
+        </div>
+
+        {canEdit && !isEditing && (
+          <div className="no-print flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={loadingAi}
+              onClick={() => handleGenerateAi()}
+              className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25 disabled:opacity-50"
+            >
+              {loadingAi ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Sparkles className="h-3 w-3" />
+              )}
+              <span>{obs ? 'Regenerate AI' : 'Generate AI'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={loadingAi}
+              onClick={() => setShowRefine((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-0.5 text-[10.5px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+            >
+              <MessageSquarePlus className="h-3 w-3" />
+              <span>Refine</span>
+            </button>
+            <button
+              type="button"
+              disabled={loadingAi}
+              onClick={startEditing}
+              className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-0.5 text-[10.5px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+            >
+              <Pencil className="h-3 w-3" />
+              <span>Edit</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {aiError && (
+        <div className="flex items-center gap-1.5 rounded border border-[#EF4444]/40 bg-[#EF4444]/10 px-2.5 py-1.5 text-[11px] text-[#FCA5A5]">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#EF4444]" />
+          <span>{aiError}</span>
+        </div>
+      )}
+
+      {showRefine && canEdit && !isEditing && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (refineNotes.trim()) handleGenerateAi(refineNotes.trim());
+          }}
+          className="no-print flex flex-wrap items-center gap-2 rounded border border-[#1F2937] bg-[#111827] p-2"
+        >
+          <input
+            type="text"
+            value={refineNotes}
+            onChange={(e) => setRefineNotes(e.target.value)}
+            placeholder="Add context or instructions for AI (e.g. 'Mention cache warm-up caused the bimodal peak')..."
+            className="min-w-[240px] flex-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={loadingAi || !refineNotes.trim()}
+            className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2.5 py-1 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25 disabled:opacity-45"
+          >
+            {loadingAi ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+            Apply with AI
+          </button>
+        </form>
+      )}
+
+      {isEditing && canEdit ? (
+        <div className="no-print space-y-2">
+          <textarea
+            rows={4}
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+            placeholder="Write observations here (start lines with '- ' for bullets, use **text** for bold)..."
+            className="w-full rounded border border-[#374151] bg-[#111827] px-3 py-2 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsEditing(false)}
+              className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2.5 py-1 text-[11px] font-medium text-[#9CA3AF] hover:text-[#F9FAFB]"
+            >
+              <X className="h-3 w-3" />
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={savingManual}
+              onClick={handleSaveManual}
+              className="inline-flex items-center gap-1 rounded border border-[#10B981]/40 bg-[#10B981]/15 px-2.5 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#10B981]/25 disabled:opacity-50"
+            >
+              {savingManual ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Save className="h-3 w-3" />
+              )}
+              Save Observation
+            </button>
+          </div>
+        </div>
+      ) : obs && obs.paragraphs.length > 0 ? (
+        <div className="space-y-1.5">{renderLines(obs.paragraphs)}</div>
+      ) : (
+        <p className="text-[11px] italic text-[#9CA3AF]">
+          No observation added yet. Click <strong>Generate AI</strong> or <strong>Edit</strong> to
+          document key findings for this chart.
+        </p>
+      )}
+    </div>
+  );
+};
+
+export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
+  run,
+  charts,
+  showInReport,
+  isAdmin,
+  offlineMode,
+  theme,
+  onToggleShowInReport,
+  onDeleteChart,
+  onUpdateObservation,
+  onOpenBuilder,
+}) => {
+  const [toggling, setToggling] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const currentLabel = shortRunCode(run);
+  const rtSlaEnabled = run.sla.rtEnabled !== false;
+
+  const handleToggle = async (next: boolean) => {
+    setToggling(true);
+    try {
+      await onToggleShowInReport(next);
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const handleDelete = async (chartId: string) => {
+    setDeletingId(chartId);
+    try {
+      await onDeleteChart(chartId);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Header Bar */}
+      <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <PieChart className="h-4 w-4 text-[#06B6D4]" />
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
+                Custom Charts
+              </h2>
+              <span className="metric-num rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10px] text-[#9CA3AF]">
+                {charts.length} {charts.length === 1 ? 'chart' : 'charts'}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+              Curated diagnostic charts and engineering observations attached to this test run.
+            </p>
+          </div>
+
+          {isAdmin && !offlineMode && (
+            <div className="no-print flex flex-wrap items-center gap-2">
+              <label
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                  showInReport
+                    ? 'border-[#10B981]/45 bg-[#10B981]/12 text-[#34D399]'
+                    : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151]'
+                }`}
+                title="When ON, Custom Charts is shown to viewers on the web server and included in exported offline HTML reports."
+              >
+                <input
+                  type="checkbox"
+                  checked={showInReport}
+                  disabled={toggling}
+                  onChange={(e) => handleToggle(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#374151] bg-[#111827] text-[#10B981] focus:ring-[#10B981]"
+                />
+                {showInReport ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span>Show in Report &amp; HTML Export</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase ${
+                    showInReport
+                      ? 'bg-[#10B981]/20 text-[#34D399]'
+                      : 'bg-[#1F2937] text-[#9CA3AF]'
+                  }`}
+                >
+                  {showInReport ? 'ON' : 'OFF'}
+                </span>
+              </label>
+
+              <button
+                type="button"
+                onClick={onOpenBuilder}
+                className="inline-flex items-center gap-1.5 rounded border border-[#06B6D4]/45 bg-[#06B6D4]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25 transition-colors"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                <span>Build New Chart</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Saved Chart Cards */}
+      {charts.length === 0 ? (
+        <div className="rounded-lg border border-[#1F2937] bg-[#111827] px-6 py-14 text-center space-y-2">
+          <div className="text-xs font-medium text-[#D1D5DB]">
+            No custom charts have been added to this run yet.
+          </div>
+          {isAdmin && !offlineMode && (
+            <div>
+              <button
+                type="button"
+                onClick={onOpenBuilder}
+                className="mt-1 inline-flex items-center gap-1.5 rounded border border-[#06B6D4]/45 bg-[#06B6D4]/15 px-3 py-1.5 text-xs font-semibold text-[#22D3EE] hover:bg-[#06B6D4]/25"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                Open Diagnostic Charts Builder
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {charts.map((chart) => {
+            const apps = chart.data?.apps || [];
+            return (
+              <div key={chart.chartId} className="space-y-2">
+                {apps.map((appData, idx) => (
+                  <AppHistogramCard
+                    key={`${chart.chartId}-${appData.appName}`}
+                    appData={appData}
+                    currentLabel={currentLabel}
+                    binMs={chart.config?.binMs ?? chart.data?.binMs ?? 250}
+                    slaP95Ms={run.sla.p95Ms}
+                    rtSlaEnabled={rtSlaEnabled}
+                    layoutMode={chart.config?.layoutMode || 'side-by-side'}
+                    yMode={chart.config?.yMode || 'count'}
+                    legendBy={chart.config?.legendBy ?? chart.data?.legendBy ?? 'testId'}
+                    theme={theme}
+                    customTitle={
+                      apps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title
+                    }
+                    scopeBadge={
+                      chart.scopeLabel && chart.scopeLabel !== 'All Applications'
+                        ? chart.scopeLabel
+                        : undefined
+                    }
+                    headerActions={
+                      isAdmin && !offlineMode && idx === 0 ? (
+                        <button
+                          type="button"
+                          disabled={deletingId === chart.chartId}
+                          onClick={() => handleDelete(chart.chartId)}
+                          className="inline-flex items-center gap-1 rounded border border-[#EF4444]/35 bg-[#EF4444]/10 px-2 py-1 text-[10.5px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20 disabled:opacity-50 transition-colors"
+                          title="Delete this custom chart from the report"
+                        >
+                          {deletingId === chart.chartId ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3 w-3" />
+                          )}
+                          Delete
+                        </button>
+                      ) : undefined
+                    }
+                    footerContent={
+                      idx === apps.length - 1 ? (
+                        <ChartObservationPanel
+                          chart={chart}
+                          isAdmin={isAdmin}
+                          offlineMode={offlineMode}
+                          onUpdateObservation={onUpdateObservation}
+                        />
+                      ) : undefined
+                    }
+                  />
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

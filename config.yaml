@@ -21,7 +21,7 @@ ai_providers:
 ai_url: https://amplify.planittesting.com/external/api/completion
 ai_model_id: 19b89d52-23cf-463d-a5bb-c2896a0f8661
 timezone:
-  source_timezone: UTC
+  source_timezone: Pacific/Auckland
   display_timezone: Pacific/Auckland
   show_timezone_abbr: true
 workload_profile:

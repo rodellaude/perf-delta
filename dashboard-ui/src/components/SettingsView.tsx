@@ -39,6 +39,7 @@ interface SettingsPayload {
     project: string;
     version: string;
     reportTheme: 'cyber-slate' | 'light';
+    sourceTimezone: string;
     displayTimezone: string;
     showTimezoneAbbr: boolean;
     databasePath: string;
@@ -1667,45 +1668,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 border-t border-[#1F2937] pt-3">
-            <div>
-              <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
-                Display Timezone (IANA)
-              </label>
-              <input
-                list="perf-delta-tz-list"
-                value={draft.general.displayTimezone}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, displayTimezone: e.target.value },
-                  })
-                }
-                className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
-              />
-              <datalist id="perf-delta-tz-list">
-                {COMMON_TIMEZONES.map((tz) => (
-                  <option key={tz} value={tz} />
-                ))}
-              </datalist>
-            </div>
-
-            <div className="flex items-end pb-1.5">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#E5E7EB]">
+          <div className="space-y-2.5 border-t border-[#1F2937] pt-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div>
+                <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                  Source Timezone (Raw DB / CSV)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={draft.general.showTimezoneAbbr}
+                  list="perf-delta-tz-list"
+                  value={draft.general.sourceTimezone || 'UTC'}
                   onChange={(e) =>
                     setDraft({
                       ...draft,
-                      general: { ...draft.general, showTimezoneAbbr: e.target.checked },
+                      general: { ...draft.general, sourceTimezone: e.target.value },
                     })
                   }
-                  className="h-4 w-4 accent-[#06B6D4]"
+                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
                 />
-                Show timezone abbreviation (e.g. NZDT / UTC)
-              </label>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                  Display Timezone (Charts &amp; Reports)
+                </label>
+                <input
+                  list="perf-delta-tz-list"
+                  value={draft.general.displayTimezone}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      general: { ...draft.general, displayTimezone: e.target.value },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                />
+                <datalist id="perf-delta-tz-list">
+                  {COMMON_TIMEZONES.map((tz) => (
+                    <option key={tz} value={tz} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#E5E7EB]">
+                  <input
+                    type="checkbox"
+                    checked={draft.general.showTimezoneAbbr}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        general: { ...draft.general, showTimezoneAbbr: e.target.checked },
+                      })
+                    }
+                    className="h-4 w-4 accent-[#06B6D4]"
+                  />
+                  Show timezone abbr (NZDT / UTC)
+                </label>
+              </div>
             </div>
+            <p className="text-[11px] text-[#9CA3AF]">
+              Set <strong>Source Timezone</strong> to <code className="text-[#22D3EE]">Pacific/Auckland</code> if your raw DB/CSV timestamps are already in NZDT/NZST, or <code className="text-[#22D3EE]">UTC</code> if recorded as UTC epoch (automatically DST-converted to Display Timezone).
+            </p>
           </div>
 
           <div className="space-y-3 border-t border-[#1F2937] pt-3">

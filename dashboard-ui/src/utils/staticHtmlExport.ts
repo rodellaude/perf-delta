@@ -1467,7 +1467,10 @@ export async function exportStaticHtmlReport(opts: StaticHtmlExportOptions): Pro
             opts.scopeKey && opts.aiSummary
               ? { scopeKey: opts.scopeKey, payload: opts.aiSummary }
               : null,
-          diagnostics: opts.diagnostics?.enabled ? opts.diagnostics : null,
+          diagnostics:
+            opts.diagnostics?.enabled && (opts.diagnostics.charts?.length ?? 0) > 0
+              ? opts.diagnostics
+              : null,
         };
         const safeJson = JSON.stringify(payload).replace(/<\//g, '<\\/');
         const safeTitle = esc(`Perf-Delta Report — ${opts.run.name}`);

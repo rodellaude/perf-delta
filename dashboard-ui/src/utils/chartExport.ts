@@ -48,27 +48,69 @@ export async function copyChartContainerAsPng(
   const padX = 14;
   const padBottom = 14;
   const scale = 2;
-  const isMulti = svgs.length > 1;
-  const panelHeaderH = isMulti ? 20 : 0;
+  const colGap = 6;
+  const rowGap = 14;
 
-  // Measure each SVG; for multi-panel horizontal rows lay them out side by side cleanly
-  const items = svgs.map((svg) => {
+  // Measure each SVG's actual on-screen 2D position so the PNG mirrors the exact layout
+  const measured = svgs.map((svg) => {
     const rect = svg.getBoundingClientRect();
-    const w = Math.max(Math.round(rect.width), isMulti ? 240 : 520);
-    const h = Math.max(Math.round(rect.height), 240);
+    const w = Math.max(Math.round(rect.width), 240);
+    const h = Math.max(Math.round(rect.height), 180);
     const panelEl = svg.closest('[data-panel-title]') as HTMLElement | null;
+    const bandEl = svg.closest('[data-band-title]') as HTMLElement | null;
     const panelTitle = panelEl?.getAttribute('data-panel-title') || '';
-    return { svg, w, h, panelTitle };
+    const bandTitle = bandEl?.getAttribute('data-band-title') || '';
+    return { svg, w, h, top: rect.top, left: rect.left, panelTitle, bandTitle };
   });
 
-  const images = await Promise.all(items.map((it) => loadSvgImage(it.svg, it.w, it.h)));
-  if (images.every((im) => !im)) return 'failed';
+  // Sort top-to-bottom, then left-to-right, and cluster into visual rows (within 40px vertically)
+  measured.sort((a, b) => (Math.abs(a.top - b.top) <= 40 ? a.left - b.left : a.top - b.top));
 
-  const gap = isMulti ? 4 : 0;
-  const totalW = items.reduce((acc, it) => acc + it.w, 0) + gap * Math.max(items.length - 1, 0);
-  const maxH = Math.max(...items.map((it) => it.h), 240);
-  const canvasW = totalW + padX * 2;
-  const canvasH = padTop + panelHeaderH + maxH + padBottom;
+  interface VisualRow {
+    anchorTop: number;
+    bandTitle: string;
+    items: (typeof measured)[number][];
+  }
+  const visualRows: VisualRow[] = [];
+  for (const item of measured) {
+    const last = visualRows[visualRows.length - 1];
+    if (last && Math.abs(item.top - last.anchorTop) <= 40) {
+      last.items.push(item);
+      if (!last.bandTitle && item.bandTitle) last.bandTitle = item.bandTitle;
+    } else {
+      visualRows.push({ anchorTop: item.top, bandTitle: item.bandTitle, items: [item] });
+    }
+  }
+  for (const r of visualRows) {
+    r.items.sort((a, b) => a.left - b.left);
+  }
+
+  // Load all SVG bitmaps in parallel
+  const allFlat = visualRows.flatMap((r) => r.items);
+  const loadedImages = await Promise.all(allFlat.map((it) => loadSvgImage(it.svg, it.w, it.h)));
+  if (loadedImages.every((im) => !im)) return 'failed';
+  const imgMap = new Map<SVGSVGElement, HTMLImageElement | null>();
+  allFlat.forEach((it, i) => imgMap.set(it.svg, loadedImages[i]));
+
+  // Compute exact 2D canvas dimensions
+  const rowMetrics = visualRows.map((r) => {
+    const isMultiCol = r.items.length > 1;
+    const hasBandHeader = Boolean(r.bandTitle && (visualRows.length > 1 || r.bandTitle));
+    const hasPanelHeader = isMultiCol && r.items.some((it) => Boolean(it.panelTitle));
+    const bandHeaderH = hasBandHeader ? 20 : 0;
+    const panelHeaderH = hasPanelHeader ? 18 : 0;
+    const rowW =
+      r.items.reduce((acc, it) => acc + it.w, 0) + colGap * Math.max(r.items.length - 1, 0);
+    const maxH = Math.max(...r.items.map((it) => it.h), 180);
+    return { r, isMultiCol, bandHeaderH, panelHeaderH, rowW, maxH, totalH: bandHeaderH + panelHeaderH + maxH };
+  });
+
+  const maxRowW = Math.max(...rowMetrics.map((m) => m.rowW), 520);
+  const totalBodyH =
+    rowMetrics.reduce((acc, m) => acc + m.totalH, 0) +
+    rowGap * Math.max(rowMetrics.length - 1, 0);
+  const canvasW = maxRowW + padX * 2;
+  const canvasH = padTop + totalBodyH + padBottom;
 
   const canvas = document.createElement('canvas');
   canvas.width = canvasW * scale;
@@ -84,26 +126,49 @@ export async function copyChartContainerAsPng(
   ctx.font = 'bold 12px Inter, system-ui, sans-serif';
   ctx.fillText(title, padX, 22);
 
-  let cursorX = padX;
-  items.forEach((it, idx) => {
-    if (isMulti && it.panelTitle) {
-      ctx.fillStyle = theme === 'light' ? '#334155' : '#D1D5DB';
-      ctx.font = 'bold 11px Inter, system-ui, sans-serif';
-      ctx.fillText(it.panelTitle, cursorX + (idx === 0 ? 52 : 6), padTop + 12);
-    }
-    const img = images[idx];
-    if (img) {
-      ctx.drawImage(img, cursorX, padTop + panelHeaderH, it.w, it.h);
-    }
-    if (isMulti && idx < items.length - 1) {
+  let cursorY = padTop;
+  rowMetrics.forEach((rm, rowIdx) => {
+    if (rowIdx > 0) {
       ctx.strokeStyle = theme === 'light' ? '#E2E8F0' : '#1F2937';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(cursorX + it.w + gap / 2, padTop);
-      ctx.lineTo(cursorX + it.w + gap / 2, padTop + panelHeaderH + maxH);
+      ctx.moveTo(padX, cursorY - rowGap / 2);
+      ctx.lineTo(canvasW - padX, cursorY - rowGap / 2);
       ctx.stroke();
     }
-    cursorX += it.w + gap;
+
+    if (rm.bandHeaderH > 0) {
+      ctx.fillStyle = theme === 'light' ? '#0284C7' : '#22D3EE';
+      ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+      ctx.fillText(rm.r.bandTitle, padX, cursorY + 13);
+    }
+
+    const panelTopY = cursorY + rm.bandHeaderH;
+    const svgTopY = panelTopY + rm.panelHeaderH;
+    let cursorX = padX;
+
+    rm.r.items.forEach((it, colIdx) => {
+      if (rm.panelHeaderH > 0 && it.panelTitle) {
+        ctx.fillStyle = theme === 'light' ? '#334155' : '#D1D5DB';
+        ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+        ctx.fillText(it.panelTitle, cursorX + (colIdx === 0 ? 52 : 6), panelTopY + 12);
+      }
+      const img = imgMap.get(it.svg);
+      if (img) {
+        ctx.drawImage(img, cursorX, svgTopY, it.w, it.h);
+      }
+      if (rm.isMultiCol && colIdx < rm.r.items.length - 1) {
+        ctx.strokeStyle = theme === 'light' ? '#E2E8F0' : '#1F2937';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cursorX + it.w + colGap / 2, panelTopY);
+        ctx.lineTo(cursorX + it.w + colGap / 2, svgTopY + rm.maxH);
+        ctx.stroke();
+      }
+      cursorX += it.w + colGap;
+    });
+
+    cursorY += rm.totalH + rowGap;
   });
 
   return new Promise((resolve) => {

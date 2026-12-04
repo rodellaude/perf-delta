@@ -29,7 +29,11 @@ import { TelemetryChartsRow } from './components/TelemetryChartsRow';
 import { EndpointAndErrorsSection } from './components/EndpointAndErrorsSection';
 import { LoginModal } from './components/LoginModal';
 import { computeFallbackApdex } from './utils/executiveSummary';
-import { DiagnosticHistogramPayload, readOfflineReportPayload } from './utils/offlineData';
+import {
+  ChartObservationPayload,
+  SavedDiagnosticChart,
+  readOfflineReportPayload,
+} from './utils/offlineData';
 
 const ErrorsDiagnosticsView = lazy(() =>
   import('./components/ErrorsDiagnosticsView').then((m) => ({ default: m.ErrorsDiagnosticsView }))
@@ -57,6 +61,16 @@ const TransactionDrilldownDrawer = lazy(() =>
 const DiagnosticChartsView = lazy(() =>
   import('./components/DiagnosticChartsView').then((m) => ({
     default: m.DiagnosticChartsView,
+  }))
+);
+const CustomChartsView = lazy(() =>
+  import('./components/CustomChartsView').then((m) => ({
+    default: m.CustomChartsView,
+  }))
+);
+const ChartStudioView = lazy(() =>
+  import('./components/ChartStudioView').then((m) => ({
+    default: m.ChartStudioView,
   }))
 );
 
@@ -336,16 +350,16 @@ export const App: React.FC = () => {
   });
 
   const [drilldownEndpoint, setDrilldownEndpoint] = useState<EndpointMetric | null>(null);
-  const [includeDiagnosticsInHtml, setIncludeDiagnosticsInHtml] = useState<boolean>(false);
-  const [latestDiagnosticHistogram, setLatestDiagnosticHistogram] =
-    useState<DiagnosticHistogramPayload | null>(offlineData?.diagnostics?.histogram ?? null);
+  const [customCharts, setCustomCharts] = useState<SavedDiagnosticChart[]>(
+    offlineData?.diagnostics?.charts ?? []
+  );
+  const [showCustomChartsInReport, setShowCustomChartsInReport] = useState<boolean>(
+    Boolean(offlineData?.diagnostics?.enabled)
+  );
 
   useEffect(() => {
     setDrilldownEndpoint(null);
-    if (!isOffline) {
-      setLatestDiagnosticHistogram(null);
-    }
-  }, [selectedRunId, isOffline]);
+  }, [selectedRunId]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -493,7 +507,8 @@ export const App: React.FC = () => {
       activeTab === 'settings' ||
       activeTab === 'database' ||
       activeTab === 'register' ||
-      activeTab === 'diagnostics'
+      activeTab === 'diagnostics' ||
+      activeTab === 'chart-studio'
     ) {
       setActiveTab('overview');
     }
@@ -778,69 +793,70 @@ export const App: React.FC = () => {
     endpointFilter,
   })}`;
 
-  const showDiagnostics = isOffline
-    ? Boolean(offlineData?.diagnostics?.enabled && offlineData?.diagnostics?.histogram)
-    : isAdmin;
+  const showCustomCharts = isOffline
+    ? Boolean(offlineData?.diagnostics?.enabled && customCharts.length > 0)
+    : isAdmin || (showCustomChartsInReport && customCharts.length > 0);
 
-  const handleExportStaticHtml = async () => {
-    let diagnosticsForExport: {
-      enabled: boolean;
-      histogram: DiagnosticHistogramPayload | null;
-    } | null = null;
-
-    if (isAdmin && includeDiagnosticsInHtml) {
-      const activeBaseKey = baselineRuns
-        .filter((b) => b.source === 'duckdb-vault')
-        .map((b) => b.id)
-        .join(',');
-      const loadedBaseKey = (latestDiagnosticHistogram?.baselineRunIds || []).join(',');
-      let hist = latestDiagnosticHistogram;
-      if (
-        (!hist || hist.runId !== rawSelectedRun.id || loadedBaseKey !== activeBaseKey) &&
-        rawSelectedRun.source === 'duckdb-vault'
-      ) {
-        try {
-          const params = new URLSearchParams();
-          params.set('binMs', String(hist?.binMs ?? 250));
-          params.set('capMode', hist?.capMode ?? 'auto');
-          if (activeBaseKey) {
-            params.set('baselineIds', activeBaseKey);
-          }
-          if (appFilter.values.length > 0) {
-            params.set('appMode', appFilter.mode);
-            params.set('apps', JSON.stringify(appFilter.values));
-          }
-          if (scenarioFilter.values.length > 0) {
-            params.set('scenarioMode', scenarioFilter.mode);
-            params.set('scenarios', JSON.stringify(scenarioFilter.values));
-          }
-          if (endpointFilter.values.length > 0) {
-            params.set('endpointMode', endpointFilter.mode);
-            params.set('endpoints', JSON.stringify(endpointFilter.values));
-          }
-          const res = await fetch(
-            `/api/runs/${encodeURIComponent(rawSelectedRun.id)}/histogram?${params.toString()}`
-          );
-          if (res.ok) {
-            const data = await res.json();
-            if (data.ok) {
-              hist = {
-                runId: data.runId,
-                baselineRunIds: Array.isArray(data.baselineRunIds) ? data.baselineRunIds : [],
-                binMs: data.binMs,
-                capMode: data.capMode,
-                apps: Array.isArray(data.apps) ? data.apps : [],
-              };
-            }
-          }
-        } catch {
-          // ignore if histogram fetch fails
+  useEffect(() => {
+    if (isOffline || !rawSelectedRun?.id) return;
+    let cancelled = false;
+    async function loadCustomCharts() {
+      try {
+        const res = await fetch(
+          `/api/diagnostic-charts?runId=${encodeURIComponent(rawSelectedRun.id)}`
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!cancelled && data.ok) {
+          setCustomCharts(Array.isArray(data.charts) ? data.charts : []);
+          setShowCustomChartsInReport(Boolean(data.showInReport));
         }
-      }
-      if (hist) {
-        diagnosticsForExport = { enabled: true, histogram: hist };
+      } catch {
+        // ignore if API unavailable
       }
     }
+    loadCustomCharts();
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSelectedRun?.id, isAdmin, isOffline]);
+
+  const handleToggleCustomChartsVisibility = async (next: boolean) => {
+    setShowCustomChartsInReport(next);
+    try {
+      await fetch('/api/diagnostic-charts/visibility', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: rawSelectedRun.id, showInReport: next }),
+      });
+    } catch {
+      // ignore network error
+    }
+  };
+
+  const handleDeleteCustomChart = async (chartId: string) => {
+    const res = await fetch(`/api/diagnostic-charts/${encodeURIComponent(chartId)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setCustomCharts((prev) => prev.filter((c) => c.chartId !== chartId));
+    }
+  };
+
+  const handleUpdateChartObservation = (
+    chartId: string,
+    obs: ChartObservationPayload | null
+  ) => {
+    setCustomCharts((prev) =>
+      prev.map((c) => (c.chartId === chartId ? { ...c, observation: obs } : c))
+    );
+  };
+
+  const handleExportStaticHtml = async () => {
+    const diagnosticsForExport =
+      showCustomChartsInReport && customCharts.length > 0
+        ? { enabled: true, charts: customCharts }
+        : null;
 
     const { exportStaticHtmlReport } = await import('./utils/staticHtmlExport');
     await exportStaticHtmlReport({
@@ -899,7 +915,8 @@ export const App: React.FC = () => {
           breachCount={breachCount}
           hasBaseline={baselineRuns.length > 0}
           isAdmin={isAdmin}
-          showDiagnostics={showDiagnostics}
+          showCustomCharts={showCustomCharts}
+          customChartCount={customCharts.length}
         />
 
         <main className="min-w-0 flex-1 space-y-3 px-4 py-3.5 lg:px-6">
@@ -953,7 +970,10 @@ export const App: React.FC = () => {
           {activeTab !== 'glossary' &&
             activeTab !== 'settings' &&
             activeTab !== 'database' &&
-            activeTab !== 'register' && (
+            activeTab !== 'register' &&
+            activeTab !== 'diagnostics' &&
+            activeTab !== 'chart-studio' &&
+            activeTab !== 'custom-charts' && (
             <GlobalFilterBar
               apps={availableApps}
               scenarios={availableScenarios}
@@ -1229,20 +1249,44 @@ export const App: React.FC = () => {
               />
             )}
 
-            {/* TAB 6b: DIAGNOSTIC CHARTS (Admin only in live mode; opt-in in offline HTML) */}
-            {activeTab === 'diagnostics' && showDiagnostics && (
+            {/* TAB 6b: CUSTOM CHARTS (Curated report charts & observations) */}
+            {activeTab === 'custom-charts' && showCustomCharts && (
+              <CustomChartsView
+                run={rawSelectedRun}
+                charts={customCharts}
+                showInReport={showCustomChartsInReport}
+                isAdmin={isAdmin}
+                offlineMode={isOffline}
+                theme={theme}
+                onToggleShowInReport={handleToggleCustomChartsVisibility}
+                onDeleteChart={handleDeleteCustomChart}
+                onUpdateObservation={handleUpdateChartObservation}
+                onOpenBuilder={() => setActiveTab('diagnostics')}
+              />
+            )}
+
+            {/* TAB 6c: DIAGNOSTIC CHARTS (Admin-only Chart Builder workbench) */}
+            {activeTab === 'diagnostics' && isAdmin && !isOffline && (
               <DiagnosticChartsView
                 run={rawSelectedRun}
                 baselineRuns={rawBaselineRuns}
-                appFilter={appFilter}
-                scenarioFilter={scenarioFilter}
-                endpointFilter={endpointFilter}
                 theme={theme}
-                includeInHtml={includeDiagnosticsInHtml}
-                onToggleIncludeInHtml={setIncludeDiagnosticsInHtml}
-                onHistogramLoaded={setLatestDiagnosticHistogram}
-                offlineMode={isOffline}
-                initialHistogram={offlineData?.diagnostics?.histogram ?? null}
+                savedChartCount={customCharts.length}
+                onChartSaved={(chart, nextShow) => {
+                  setCustomCharts((prev) => [...prev, chart]);
+                  setShowCustomChartsInReport(nextShow);
+                }}
+                onOpenCustomCharts={() => setActiveTab('custom-charts')}
+              />
+            )}
+
+            {/* TAB 6d: CHART STUDIO (Admin-only Tableau-style drag & drop playground) */}
+            {activeTab === 'chart-studio' && isAdmin && !isOffline && (
+              <ChartStudioView
+                vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
+                currentRun={rawSelectedRun}
+                baselineRuns={rawBaselineRuns}
+                theme={theme}
               />
             )}
 
