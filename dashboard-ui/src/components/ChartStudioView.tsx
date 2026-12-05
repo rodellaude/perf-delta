@@ -37,6 +37,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Scatter,
   ScatterChart,
@@ -88,6 +89,7 @@ const MEASURES: FieldDef[] = [
   { id: 'sent_bytes', label: 'Bytes Sent', kind: 'measure', defaultAgg: 'avg', supportsAgg: true, unit: 'B' },
   { id: 'latency', label: 'Server Latency (TTFB)', kind: 'measure', defaultAgg: 'p95', supportsAgg: true, unit: 'ms' },
   { id: 'connect', label: 'Connect Time (ms)', kind: 'measure', defaultAgg: 'p95', supportsAgg: true, unit: 'ms' },
+  { id: 'download_time', label: 'Download Time (ms)', kind: 'measure', defaultAgg: 'p95', supportsAgg: true, unit: 'ms' },
   { id: 'active_vus', label: 'Active VUs', kind: 'measure', defaultAgg: 'max', supportsAgg: false, unit: 'VUs' },
 ];
 
@@ -188,6 +190,8 @@ interface StudioTemplate {
   config: {
     markType?: StudioChartType;
     axisScale?: 'shared' | 'independent';
+    combineMeasures?: boolean;
+    showSlaLine?: boolean;
     timeBucketSecs?: number;
     binMs?: number;
     topN?: number;
@@ -297,6 +301,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
 }) => {
   const [chartType, setChartType] = useState<StudioChartType>('grouped-bar');
   const [axisScale, setAxisScale] = useState<'shared' | 'independent'>('shared');
+  const [combineMeasures, setCombineMeasures] = useState<boolean>(false);
+  const [showSlaLine, setShowSlaLine] = useState<boolean>(false);
   const [selectedRunIds, setSelectedRunIds] = useState<string[]>(() => {
     const init = [
       currentRun.id,
@@ -426,6 +432,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
       setChartType(cfg.markType as StudioChartType);
     }
     if (cfg.axisScale === 'shared' || cfg.axisScale === 'independent') setAxisScale(cfg.axisScale);
+    if (typeof cfg.combineMeasures === 'boolean') setCombineMeasures(cfg.combineMeasures);
+    if (typeof cfg.showSlaLine === 'boolean') setShowSlaLine(cfg.showSlaLine);
     if (typeof cfg.timeBucketSecs === 'number') setTimeBucketSecs(cfg.timeBucketSecs);
     if (typeof cfg.binMs === 'number') setBinMs(cfg.binMs);
     if (typeof cfg.topN === 'number') setTopN(cfg.topN);
@@ -839,6 +847,23 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     return false;
   }, [result]);
 
+  const canCombineMeasures = useMemo(() => {
+    if (!result || result.layout !== 'vertical-charts' || result.isFacetBands) return false;
+    const bands = result.rowBands || [];
+    return bands.length > 1 && bands.every((b) => b.unit === bands[0].unit);
+  }, [result]);
+
+  const hasMsMeasure = useMemo(() => {
+    if (!result) return false;
+    if (result.layout === 'vertical-charts') {
+      return (result.rowBands || []).some((b) => b.unit === 'ms');
+    }
+    if (result.layout === 'horizontal-grid') {
+      return (result.tracks || []).some((t) => t.unit === 'ms');
+    }
+    return false;
+  }, [result]);
+
   const chartTitle = useMemo(() => {
     const fmtPills = (list: ShelfPill[]) =>
       list
@@ -885,6 +910,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
 
   const buildCurrentStudioConfig = () => ({
     axisScale,
+    combineMeasures,
+    showSlaLine,
     timeBucketSecs,
     binMs,
     markType: chartType,
@@ -957,6 +984,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
           config: {
             markType: chartType,
             axisScale,
+    combineMeasures,
+    showSlaLine,
             timeBucketSecs,
             binMs,
             topN,
@@ -987,6 +1016,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     setOpenFilterKey(null);
     if (c.markType) setChartType(c.markType);
     if (c.axisScale) setAxisScale(c.axisScale);
+    if (typeof c.combineMeasures === 'boolean') setCombineMeasures(c.combineMeasures);
+    if (typeof c.showSlaLine === 'boolean') setShowSlaLine(c.showSlaLine);
     if (typeof c.timeBucketSecs === 'number') setTimeBucketSecs(c.timeBucketSecs);
     if (typeof c.binMs === 'number') setBinMs(c.binMs);
     if (typeof c.topN === 'number') setTopN(c.topN);
@@ -1107,6 +1138,21 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
               <option value={30}>30s</option>
               <option value={60}>1m</option>
               <option value={300}>5m</option>
+            </select>
+          )}
+          {def.id === 'rt_bin' && (
+            <select
+              value={binMs}
+              onChange={(e) => setBinMs(Number(e.target.value))}
+              onClick={(e) => e.stopPropagation()}
+              className="rounded bg-[#0B0F19]/80 px-1 py-0.5 text-[10px] font-bold text-[#22D3EE] focus:outline-none"
+              title="Response time bin width"
+            >
+              <option value={50}>50ms</option>
+              <option value={100}>100ms</option>
+              <option value={250}>250ms</option>
+              <option value={500}>500ms</option>
+              <option value={1000}>1000ms</option>
             </select>
           )}
           {isFilterableDim && (
@@ -1803,16 +1849,89 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
     // Global ceiling when facet bands or same-unit measure bands share Y scale
     const allBandsSameUnit = bands.length > 1 && bands.every((b) => b.unit === bands[0].unit);
     const globalBandMax = Math.max(...bands.map((b) => b.maxVal || 0), 1);
+    const isCombined = canCombineMeasures && combineMeasures;
+    const slaP95Ms = currentRun.sla.p95Ms;
+    const rtSlaActive = showSlaLine && currentRun.sla.rtEnabled !== false && slaP95Ms > 0;
+
+    // Build combined single-plot band when combining same-unit measures
+    const COMBINED_PALETTE = ['#06B6D4', '#F59E0B', '#A855F7', '#10B981', '#EC4899', '#3B82F6', '#F97316', '#14B8A6'];
+    const combinedSeries: StudioSeries[] = [];
+    const effectiveBands: typeof bands = isCombined
+      ? (() => {
+          const basePanels = bands[0].panels || [];
+          const singleSeries = visibleSeries.length <= 1;
+          let colorIdx = 0;
+          for (const b of bands) {
+            for (const s of visibleSeries) {
+              combinedSeries.push({
+                key: `${b.bandKey}__${s.key}`,
+                label: singleSeries ? b.bandLabel : `${s.label} · ${b.bandLabel}`,
+                color: COMBINED_PALETTE[colorIdx % COMBINED_PALETTE.length],
+              });
+              colorIdx += 1;
+            }
+          }
+          const mergedPanels = basePanels.map((bp, pIdx) => {
+            const rowsByX = new Map<string, Record<string, string | number>>();
+            const xOrder: string[] = [];
+            for (const b of bands) {
+              const p = b.panels[pIdx];
+              if (!p) continue;
+              for (const r of p.rows) {
+                const xKey = String(r.x ?? '');
+                if (!rowsByX.has(xKey)) {
+                  rowsByX.set(xKey, { x: xKey });
+                  xOrder.push(xKey);
+                }
+                const target = rowsByX.get(xKey)!;
+                for (const s of visibleSeries) {
+                  if (r[s.key] !== undefined) {
+                    target[`${b.bandKey}__${s.key}`] = r[s.key];
+                  }
+                }
+              }
+            }
+            return {
+              panelKey: bp.panelKey,
+              rows: xOrder.map((xk) => rowsByX.get(xk)!),
+            };
+          });
+          return [
+            {
+              bandKey: 'combined',
+              bandLabel: bands.map((b) => b.bandLabel).join(' + '),
+              unit: bands[0].unit,
+              maxVal: globalBandMax,
+              panels: mergedPanels,
+            },
+          ];
+        })()
+      : bands;
 
     return (
       <div className="space-y-3">
-        {bands.map((band, bandIdx) => {
+        {isCombined && combinedSeries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 rounded border border-[#1F2937]/80 bg-[#0B0F19]/40 px-3 py-1.5 text-[10.5px] text-[#D1D5DB]">
+            <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              Combined Measures:
+            </span>
+            {combinedSeries.map((cs) => (
+              <span key={cs.key} className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: cs.color }} />
+                <span>{cs.label}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        {effectiveBands.map((band, bandIdx) => {
           const shareAcrossBands = axisScale === 'shared' && (result.isFacetBands || allBandsSameUnit);
           const bandCeil = shareAcrossBands
             ? Math.max(1, Math.ceil(globalBandMax * 1.12))
             : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
           const multiPanel = band.panels.length > 1;
-          const showXTitle = Boolean(result.xAxisLabel) && bandIdx === bands.length - 1;
+          const showXTitle = Boolean(result.xAxisLabel) && bandIdx === effectiveBands.length - 1;
+          const activeBandSeries = isCombined ? combinedSeries : visibleSeries;
+          const showSlaRef = rtSlaActive && band.unit === 'ms';
 
           return (
             <div
@@ -1922,11 +2041,29 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                       formatter={(val: number, name: string) => [fmtBarVal(Number(val), band.unit), name]}
                     />
                   );
-                  const nonEmptyPanelSeries = visibleSeries.filter((s) =>
+                  const nonEmptyPanelSeries = activeBandSeries.filter((s) =>
                     panel.rows.some((r) => Number(r[s.key] || 0) !== 0)
                   );
                   const panelSeries =
-                    nonEmptyPanelSeries.length > 0 ? nonEmptyPanelSeries : visibleSeries;
+                    nonEmptyPanelSeries.length > 0 ? nonEmptyPanelSeries : activeBandSeries;
+                  const slaRefEl = showSlaRef ? (
+                    <ReferenceLine
+                      y={slaP95Ms}
+                      stroke="#EF4444"
+                      strokeDasharray="5 3"
+                      strokeWidth={1.4}
+                      label={
+                        pIdx === band.panels.length - 1
+                          ? {
+                              value: `SLA (${slaP95Ms.toLocaleString()}ms)`,
+                              position: 'insideTopRight',
+                              fill: '#EF4444',
+                              fontSize: 9.5,
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : null;
 
                   return (
                     <div
@@ -1956,6 +2093,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                               {commonX}
                               {commonY}
                               {commonTooltip}
+                              {slaRefEl}
                               {panelSeries.map((s) => (
                                 <Line
                                   key={s.key}
@@ -1978,6 +2116,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                               {commonX}
                               {commonY}
                               {commonTooltip}
+                              {slaRefEl}
                               {panelSeries.map((s) => (
                                 <Area
                                   key={s.key}
@@ -2001,6 +2140,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                               {commonX}
                               {commonY}
                               {commonTooltip}
+                              {slaRefEl}
                               {panelSeries.map((s) => (
                                 <Bar
                                   key={s.key}
@@ -2348,6 +2488,52 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                 </button>
               ))}
             </div>
+          )}
+
+          {canCombineMeasures && (
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                Measures:
+              </span>
+              <button
+                type="button"
+                onClick={() => setCombineMeasures(false)}
+                className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  !combineMeasures
+                    ? 'border-[#06B6D4]/50 bg-[#06B6D4]/15 text-[#22D3EE]'
+                    : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+                }`}
+              >
+                Stacked
+              </button>
+              <button
+                type="button"
+                onClick={() => setCombineMeasures(true)}
+                className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  combineMeasures
+                    ? 'border-[#06B6D4]/50 bg-[#06B6D4]/15 text-[#22D3EE]'
+                    : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+                }`}
+                title="Overlay all same-unit measures onto a single combined plot"
+              >
+                Combined
+              </button>
+            </div>
+          )}
+
+          {hasMsMeasure && currentRun.sla.rtEnabled !== false && currentRun.sla.p95Ms > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowSlaLine((v) => !v)}
+              className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                showSlaLine
+                  ? 'border-[#EF4444]/60 bg-[#EF4444]/15 text-[#FCA5A5]'
+                  : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+              }`}
+              title={`Toggle SLA threshold line (${currentRun.sla.p95Ms.toLocaleString()} ms)`}
+            >
+              SLA Line ({currentRun.sla.p95Ms}ms)
+            </button>
           )}
 
           <div className="flex flex-wrap items-center gap-2">

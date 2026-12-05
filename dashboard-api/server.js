@@ -2070,6 +2070,1967 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
 });
 
 // ============================================================
+// ADMIN DIAGNOSTIC THROUGHPUT (By Application, Configurable Bucket + Multi-Baseline)
+// ============================================================
+app.get('/api/runs/:runId/throughput', requireAdmin, async (req, res) => {
+  const { dbPath, excludedLabels, includedLabels, timezone } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+
+  const fullCurrentId = String(req.params.runId || '');
+  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const parsedBucket = Math.round(Number(req.query.bucketSecs));
+  const bucketSecs = Number.isFinite(parsedBucket) ? Math.min(3600, Math.max(1, parsedBucket)) : 60;
+  const xMode = String(req.query.xMode || 'elapsed').toLowerCase() === 'clock' ? 'clock' : 'elapsed';
+  const rawLegend = String(req.query.legendBy || 'testId').trim();
+  const legendBy =
+    rawLegend === 'app' || rawLegend === 'scenario' || rawLegend === 'transaction'
+      ? rawLegend
+      : 'testId';
+
+  const rawBaselineIds = parseListParam(req.query.baselineIds ?? req.query.baselines);
+  const seenBaseRaw = new Set([rawRunId]);
+  const baselineEntries = [];
+  for (const fullId of rawBaselineIds) {
+    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
+    seenBaseRaw.add(cleanRaw);
+    baselineEntries.push({
+      runId: String(fullId),
+      rawId: cleanRaw,
+      label: `#${cleanRaw}`,
+    });
+    if (baselineEntries.length >= 4) break;
+  }
+
+  const appValues = parseListParam(req.query.apps ?? req.query.app);
+  const appMode = req.query.appMode === 'exclude' ? 'exclude' : 'include';
+  const scenValues = parseListParam(req.query.scenarios ?? req.query.scenario);
+  const scenMode = req.query.scenarioMode === 'exclude' ? 'exclude' : 'include';
+  const epValues = parseListParam(req.query.endpoints ?? req.query.endpoint);
+  const epMode = req.query.endpointMode === 'exclude' ? 'exclude' : 'include';
+
+  const fmtElapsed = (secs) => {
+    const s = Math.max(0, Math.floor(Number(secs) || 0));
+    const hh = Math.floor(s / 3600);
+    const mm = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    if (hh > 0) {
+      return `+${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+    }
+    return `+${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+
+  const fmtClock = (epochSec) => {
+    if (bucketSecs < 60) {
+      return formatHms(Number(epochSec) * 1000, timezone);
+    }
+    return formatHm(Number(epochSec), timezone);
+  };
+
+  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+  const conn = await instance.connect();
+  try {
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    const tbl = tbls.includes('performance_history')
+      ? 'performance_history'
+      : tbls.find((t) => t.startsWith('performance_history_'));
+    if (!tbl) {
+      return res.json({
+        ok: true,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        bucketSecs,
+        xMode,
+        legendBy,
+        apps: [],
+      });
+    }
+
+    const allRawIds = [rawRunId, ...baselineEntries.map((b) => b.rawId)];
+    const runIdListSql = allRawIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
+    const appExpr = "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')";
+    const scenExpr = "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')";
+    const txExpr = "COALESCE(NULLIF(TRIM(CAST(label AS VARCHAR)), ''), 'Unknown Transaction')";
+    const cardAppExpr = legendBy === 'app' ? "'All Applications'" : appExpr;
+    const seriesExpr =
+      legendBy === 'app'
+        ? appExpr
+        : legendBy === 'scenario'
+        ? scenExpr
+        : legendBy === 'transaction'
+        ? txExpr
+        : null;
+
+    let where = `CAST(run_id AS VARCHAR) IN (${runIdListSql}) AND timestamp IS NOT NULL`;
+    for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
+      where += ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`;
+    }
+    if (excludedLabels.length > 0) {
+      where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
+    }
+    where += buildInclusionSqlClause(includedLabels);
+    where += buildSqlFilterClause(appExpr, appValues, appMode);
+    where += buildSqlFilterClause(scenExpr, scenValues, scenMode);
+    where += buildSqlFilterClause('CAST(label AS VARCHAR)', epValues, epMode);
+
+    // Fetch per-run start/end bounds and bucketed counts in parallel
+    const [runBoundRows, bucketRows] = await Promise.all([
+      queryAll(
+        conn,
+        `
+        SELECT
+          CAST(run_id AS VARCHAR) AS run_id,
+          ${cardAppExpr} AS app_name,
+          COUNT(*) AS total_samples,
+          MIN(epoch(timestamp)) AS min_epoch,
+          MAX(epoch(timestamp)) AS max_epoch
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY 1, 2
+        `
+      ),
+      queryAll(
+        conn,
+        `
+        WITH run_starts AS (
+          SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1
+        )
+        SELECT
+          CAST(t.run_id AS VARCHAR) AS run_id,
+          ${cardAppExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+          ${seriesExpr ? `${seriesExpr.replace(/app_name/g, 't.app_name').replace(/thread_group/g, 't.thread_group').replace(/label/g, 't.label')} AS series_name,` : ''}
+          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          COUNT(*) AS tx_count,
+          SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count
+        FROM ${tbl} t
+        JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+        WHERE ${where.replace(/\brun_id\b/g, 't.run_id').replace(/\btimestamp\b/g, 't.timestamp').replace(/\blabel\b/g, 't.label').replace(/\bapp_name\b/g, 't.app_name').replace(/\bthread_group\b/g, 't.thread_group')}
+        GROUP BY 1, 2, ${seriesExpr ? '3, 4, 5' : '3, 4'}
+        ORDER BY 1, 2, ${seriesExpr ? '4' : '3'}
+        `
+      ),
+    ]);
+
+    const LEGEND_PALETTE = [
+      '#06B6D4', '#A855F7', '#F59E0B', '#10B981', '#EC4899',
+      '#3B82F6', '#F97316', '#14B8A6', '#EAB308', '#8B5CF6',
+      '#EF4444', '#84CC16',
+    ];
+    const MAX_LEGEND_SERIES = 10;
+
+    // Group bounds and buckets by appName -> runId
+    const boundsByAppRun = new Map();
+    const appOrder = [];
+    const seenApps = new Set();
+    for (const r of runBoundRows) {
+      const rid = String(r.run_id);
+      const appName = String(r.app_name || 'Default App');
+      if (!seenApps.has(appName)) {
+        seenApps.add(appName);
+        appOrder.push(appName);
+      }
+      boundsByAppRun.set(`${appName}||${rid}`, {
+        totalSamples: toNum(r.total_samples, 0),
+        minEpoch: toNum(r.min_epoch, 0),
+        maxEpoch: toNum(r.max_epoch, 0),
+      });
+    }
+
+    const rawBucketsByAppRun = new Map();
+    const seriesTotalsByApp = new Map();
+    for (const r of bucketRows) {
+      const rid = String(r.run_id);
+      const appName = String(r.app_name || 'Default App');
+      const key = `${appName}||${rid}`;
+      if (!rawBucketsByAppRun.has(key)) rawBucketsByAppRun.set(key, []);
+      const count = toNum(r.tx_count, 0);
+      const errCount = toNum(r.err_count, 0);
+      const seriesName = seriesExpr ? String(r.series_name || 'Unknown') : null;
+      rawBucketsByAppRun.get(key).push({
+        elapsedIdx: toNum(r.elapsed_idx, 0),
+        clockEpoch: toNum(r.clock_epoch, 0),
+        count,
+        errCount,
+        seriesName,
+      });
+      if (seriesName) {
+        if (!seriesTotalsByApp.has(appName)) seriesTotalsByApp.set(appName, new Map());
+        const m = seriesTotalsByApp.get(appName);
+        m.set(seriesName, (m.get(seriesName) || 0) + count);
+      }
+    }
+
+    const buildLegendForApp = (appName) => {
+      if (!seriesExpr) return { seriesList: [], nameToKey: new Map() };
+      const totals = seriesTotalsByApp.get(appName);
+      if (!totals || totals.size === 0) return { seriesList: [], nameToKey: new Map() };
+      const sorted = [...totals.entries()].sort((a, b) => b[1] - a[1]);
+      const top = sorted.slice(0, MAX_LEGEND_SERIES);
+      const rest = sorted.slice(MAX_LEGEND_SERIES);
+      const seriesList = top.map(([label], idx) => ({
+        key: `s${idx}`,
+        label,
+        color: LEGEND_PALETTE[idx % LEGEND_PALETTE.length],
+      }));
+      const nameToKey = new Map();
+      top.forEach(([label], idx) => nameToKey.set(label, `s${idx}`));
+      if (rest.length > 0) {
+        seriesList.push({
+          key: 's_other',
+          label: `Other (${rest.length})`,
+          color: '#64748B',
+        });
+        rest.forEach(([label]) => nameToKey.set(label, 's_other'));
+      }
+      return { seriesList, nameToKey };
+    };
+
+    const buildSeriesPoints = (rawList, allKeys, isClock, seriesList, nameToKey) => {
+      const bucketMap = new Map();
+      for (const b of rawList) {
+        const bKey = isClock ? b.clockEpoch : b.elapsedIdx;
+        if (!bucketMap.has(bKey)) {
+          bucketMap.set(bKey, {
+            elapsedIdx: b.elapsedIdx,
+            clockEpoch: b.clockEpoch,
+            count: 0,
+            errCount: 0,
+            breakdown: {},
+          });
+        }
+        const entry = bucketMap.get(bKey);
+        entry.count += b.count;
+        entry.errCount += b.errCount;
+        if (b.seriesName) {
+          const sKey = nameToKey.get(b.seriesName) || 's_other';
+          entry.breakdown[sKey] = (entry.breakdown[sKey] || 0) + b.count;
+        }
+      }
+
+      const keysToUse = allKeys && allKeys.length > 0 ? allKeys : [...bucketMap.keys()].sort((a, b) => a - b);
+      let peakBucketCount = 0;
+      const points = keysToUse.map((k, idx) => {
+        const found = bucketMap.get(k);
+        const count = found ? found.count : 0;
+        const errCount = found ? found.errCount : 0;
+        if (count > peakBucketCount) peakBucketCount = count;
+        const tps = Number((count / bucketSecs).toFixed(2));
+        const tpm = Number(((count / bucketSecs) * 60).toFixed(1));
+        const elapsedSecs = isClock ? idx * bucketSecs : k * bucketSecs;
+        const pt = {
+          bucketIdx: isClock ? idx : k,
+          elapsedSecs,
+          label: isClock ? fmtClock(k) : fmtElapsed(elapsedSecs),
+          count,
+          tps,
+          tpm,
+          errorCount: errCount,
+        };
+        if (seriesList.length > 0) {
+          const bd = {};
+          for (const s of seriesList) {
+            bd[s.key] = found?.breakdown?.[s.key] || 0;
+          }
+          pt.breakdown = bd;
+        }
+        return pt;
+      });
+      return { points, peakBucketCount };
+    };
+
+    const apps = appOrder.map((appName) => {
+      const { seriesList, nameToKey } = buildLegendForApp(appName);
+      const curRaw = rawBucketsByAppRun.get(`${appName}||${rawRunId}`) || [];
+      const curBounds = boundsByAppRun.get(`${appName}||${rawRunId}`) || {
+        totalSamples: 0,
+        minEpoch: 0,
+        maxEpoch: 0,
+      };
+
+      // Build unified elapsed axis across current + baselines when xMode === 'elapsed'
+      let sharedElapsedKeys = null;
+      if (xMode === 'elapsed') {
+        let maxIdx = 0;
+        for (const rid of allRawIds) {
+          const list = rawBucketsByAppRun.get(`${appName}||${rid}`) || [];
+          for (const b of list) {
+            if (b.elapsedIdx > maxIdx) maxIdx = b.elapsedIdx;
+          }
+        }
+        sharedElapsedKeys = [];
+        for (let i = 0; i <= maxIdx; i++) sharedElapsedKeys.push(i);
+      }
+
+      const curBuilt = buildSeriesPoints(
+        curRaw,
+        xMode === 'elapsed' ? sharedElapsedKeys : null,
+        xMode === 'clock',
+        seriesList,
+        nameToKey
+      );
+      const curDur = Math.max(bucketSecs, Math.round(curBounds.maxEpoch - curBounds.minEpoch));
+      const curAvgTps = curDur > 0 ? Number((curBounds.totalSamples / curDur).toFixed(2)) : 0;
+      const curPeakTps = Number((curBuilt.peakBucketCount / bucketSecs).toFixed(2));
+      const curAvgTpm = Number((curAvgTps * 60).toFixed(1));
+      const curPeakTpm = Number((curPeakTps * 60).toFixed(1));
+
+      const baselines = baselineEntries
+        .map((be) => {
+          const bBounds = boundsByAppRun.get(`${appName}||${be.rawId}`);
+          const bRaw = rawBucketsByAppRun.get(`${appName}||${be.rawId}`) || [];
+          if (!bBounds || bBounds.totalSamples === 0) return null;
+          const bBuilt = buildSeriesPoints(
+            bRaw,
+            xMode === 'elapsed' ? sharedElapsedKeys : null,
+            xMode === 'clock',
+            seriesList,
+            nameToKey
+          );
+          const bDur = Math.max(bucketSecs, Math.round(bBounds.maxEpoch - bBounds.minEpoch));
+          const bAvgTps = bDur > 0 ? Number((bBounds.totalSamples / bDur).toFixed(2)) : 0;
+          const bPeakTps = Number((bBuilt.peakBucketCount / bucketSecs).toFixed(2));
+          return {
+            runId: be.runId,
+            label: be.label,
+            totalSamples: bBounds.totalSamples,
+            durationSecs: bDur,
+            avgTps: bAvgTps,
+            peakTps: bPeakTps,
+            avgTpm: Number((bAvgTps * 60).toFixed(1)),
+            peakTpm: Number((bPeakTps * 60).toFixed(1)),
+            points: bBuilt.points,
+          };
+        })
+        .filter(Boolean);
+
+      return {
+        appName,
+        totalSamples: curBounds.totalSamples,
+        durationSecs: curDur,
+        avgTps: curAvgTps,
+        peakTps: curPeakTps,
+        avgTpm: curAvgTpm,
+        peakTpm: curPeakTpm,
+        legendSeries: seriesList,
+        points: curBuilt.points,
+        baselines,
+      };
+    });
+
+    return res.json({
+      ok: true,
+      runId: fullCurrentId,
+      baselineRunIds: baselineEntries.map((b) => b.runId),
+      bucketSecs,
+      xMode,
+      legendBy,
+      apps,
+    });
+  } catch (err) {
+    console.error('[dashboard-api] Throughput query failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Throughput query failed.' });
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
+  }
+});
+
+// ============================================================
+// ADMIN DIAGNOSTIC RESPONSE TIME OVER TIME (Aggregated Line & Non-Aggregated Raw Scatter)
+// ============================================================
+app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
+  const { dbPath, excludedLabels, includedLabels, timezone } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+
+  const fullCurrentId = String(req.params.runId || '');
+  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const granularity = String(req.query.granularity || 'aggregated').toLowerCase() === 'raw' ? 'raw' : 'aggregated';
+  const parsedBucket = Math.round(Number(req.query.bucketSecs));
+  const bucketSecs = Number.isFinite(parsedBucket) ? Math.min(3600, Math.max(1, parsedBucket)) : 60;
+  const parsedMaxPts = Math.round(Number(req.query.maxPoints));
+  const maxPoints = Number.isFinite(parsedMaxPts) ? Math.min(5000, Math.max(500, parsedMaxPts)) : 2000;
+  const xMode = String(req.query.xMode || 'elapsed').toLowerCase() === 'clock' ? 'clock' : 'elapsed';
+  const rawLegend = String(req.query.legendBy || 'testId').trim();
+  const legendBy =
+    rawLegend === 'app' || rawLegend === 'scenario' || rawLegend === 'transaction' || rawLegend === 'status'
+      ? rawLegend
+      : 'testId';
+
+  const rawBaselineIds = parseListParam(req.query.baselineIds ?? req.query.baselines);
+  const seenBaseRaw = new Set([rawRunId]);
+  const baselineEntries = [];
+  for (const fullId of rawBaselineIds) {
+    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
+    seenBaseRaw.add(cleanRaw);
+    baselineEntries.push({
+      runId: String(fullId),
+      rawId: cleanRaw,
+      label: `#${cleanRaw}`,
+    });
+    if (baselineEntries.length >= 4) break;
+  }
+
+  const appValues = parseListParam(req.query.apps ?? req.query.app);
+  const appMode = req.query.appMode === 'exclude' ? 'exclude' : 'include';
+  const scenValues = parseListParam(req.query.scenarios ?? req.query.scenario);
+  const scenMode = req.query.scenarioMode === 'exclude' ? 'exclude' : 'include';
+  const epValues = parseListParam(req.query.endpoints ?? req.query.endpoint);
+  const epMode = req.query.endpointMode === 'exclude' ? 'exclude' : 'include';
+
+  const fmtElapsed = (secs) => {
+    const s = Math.max(0, Math.floor(Number(secs) || 0));
+    const hh = Math.floor(s / 3600);
+    const mm = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    if (hh > 0) {
+      return `+${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+    }
+    return `+${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+
+  const fmtClock = (epochSec, showSecs = false) => {
+    if (showSecs) {
+      return formatHms(Number(epochSec) * 1000, timezone);
+    }
+    return formatHm(Number(epochSec), timezone);
+  };
+
+  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+  const conn = await instance.connect();
+  try {
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    const tbl = tbls.includes('performance_history')
+      ? 'performance_history'
+      : tbls.find((t) => t.startsWith('performance_history_'));
+    if (!tbl) {
+      return res.json({
+        ok: true,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        granularity,
+        bucketSecs,
+        maxPoints,
+        xMode,
+        legendBy,
+        apps: [],
+      });
+    }
+
+    const allRawIds = [rawRunId, ...baselineEntries.map((b) => b.rawId)];
+    const runIdListSql = allRawIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
+    const appExpr = "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')";
+    const scenExpr = "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')";
+    const txExpr = "COALESCE(NULLIF(TRIM(CAST(label AS VARCHAR)), ''), 'Unknown Transaction')";
+    const cardAppExpr = legendBy === 'app' ? "'All Applications'" : appExpr;
+    const seriesExpr =
+      legendBy === 'app'
+        ? appExpr
+        : legendBy === 'scenario'
+        ? scenExpr
+        : legendBy === 'transaction'
+        ? txExpr
+        : legendBy === 'status'
+        ? `CASE WHEN ${isPassExpr} THEN 'Pass' ELSE 'Fail' END`
+        : null;
+
+    let where = `CAST(run_id AS VARCHAR) IN (${runIdListSql}) AND timestamp IS NOT NULL AND elapsed IS NOT NULL`;
+    for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
+      where += ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`;
+    }
+    if (excludedLabels.length > 0) {
+      where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
+    }
+    where += buildInclusionSqlClause(includedLabels);
+    where += buildSqlFilterClause(appExpr, appValues, appMode);
+    where += buildSqlFilterClause(scenExpr, scenValues, scenMode);
+    where += buildSqlFilterClause('CAST(label AS VARCHAR)', epValues, epMode);
+
+    const whereT = where
+      .replace(/\brun_id\b/g, 't.run_id')
+      .replace(/\btimestamp\b/g, 't.timestamp')
+      .replace(/\belapsed\b/g, 't.elapsed')
+      .replace(/\blabel\b/g, 't.label')
+      .replace(/\bapp_name\b/g, 't.app_name')
+      .replace(/\bthread_group\b/g, 't.thread_group');
+
+    const statRows = await queryAll(
+      conn,
+      `
+      SELECT
+        CAST(run_id AS VARCHAR) AS run_id,
+        ${cardAppExpr} AS app_name,
+        COUNT(*) AS total_samples,
+        ROUND(MIN(GREATEST(elapsed, 0)), 1) AS min_ms,
+        ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_ms,
+        ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.50), 1) AS p50_ms,
+        ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.90), 1) AS p90_ms,
+        ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.95), 1) AS p95_ms,
+        ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.99), 1) AS p99_ms,
+        ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.995), 1) AS p995_ms,
+        ROUND(MAX(GREATEST(elapsed, 0)), 1) AS max_ms,
+        MIN(epoch(timestamp)) AS min_epoch,
+        MAX(epoch(timestamp)) AS max_epoch
+      FROM ${tbl}
+      WHERE ${where}
+      GROUP BY 1, 2
+      `
+    );
+
+    const LEGEND_PALETTE = [
+      '#06B6D4', '#A855F7', '#F59E0B', '#10B981', '#EC4899',
+      '#3B82F6', '#F97316', '#14B8A6', '#EAB308', '#8B5CF6',
+      '#EF4444', '#84CC16',
+    ];
+    const MAX_LEGEND_SERIES = 10;
+
+    const statsByAppRun = new Map();
+    const appOrder = [];
+    const seenApps = new Set();
+    for (const r of statRows) {
+      const rid = String(r.run_id);
+      const appName = String(r.app_name || 'Default App');
+      if (!seenApps.has(appName)) {
+        seenApps.add(appName);
+        appOrder.push(appName);
+      }
+      statsByAppRun.set(`${appName}||${rid}`, {
+        totalSamples: toNum(r.total_samples, 0),
+        minMs: toNum(r.min_ms, 0),
+        avgMs: toNum(r.avg_ms, 0),
+        p50Ms: toNum(r.p50_ms, 0),
+        p90Ms: toNum(r.p90_ms, 0),
+        p95Ms: toNum(r.p95_ms, 0),
+        p99Ms: toNum(r.p99_ms, 0),
+        p995Ms: toNum(r.p995_ms, 0),
+        maxMs: toNum(r.max_ms, 0),
+        minEpoch: toNum(r.min_epoch, 0),
+        maxEpoch: toNum(r.max_epoch, 0),
+      });
+    }
+
+    const buildLegendFromMap = (totals) => {
+      if (!seriesExpr) return { seriesList: [], nameToKey: new Map() };
+      if (legendBy === 'status') {
+        const seriesList = [
+          { key: 'pass', label: 'Pass', color: '#06B6D4' },
+          { key: 'fail', label: 'Fail', color: '#EF4444' },
+        ];
+        const nameToKey = new Map([
+          ['Pass', 'pass'],
+          ['Fail', 'fail'],
+        ]);
+        return { seriesList, nameToKey };
+      }
+      if (!totals || totals.size === 0) return { seriesList: [], nameToKey: new Map() };
+      const sorted = [...totals.entries()].sort((a, b) => b[1] - a[1]);
+      const top = sorted.slice(0, MAX_LEGEND_SERIES);
+      const rest = sorted.slice(MAX_LEGEND_SERIES);
+      const seriesList = top.map(([label], idx) => ({
+        key: `s${idx}`,
+        label,
+        color: LEGEND_PALETTE[idx % LEGEND_PALETTE.length],
+      }));
+      const nameToKey = new Map();
+      top.forEach(([label], idx) => nameToKey.set(label, `s${idx}`));
+      if (rest.length > 0) {
+        seriesList.push({
+          key: 's_other',
+          label: `Other (${rest.length})`,
+          color: '#64748B',
+        });
+        rest.forEach(([label]) => nameToKey.set(label, 's_other'));
+      }
+      return { seriesList, nameToKey };
+    };
+
+    if (granularity === 'raw') {
+      const outlierCap = Math.max(100, Math.floor(maxPoints * 0.35));
+      const seriesExprT = seriesExpr
+        ? seriesExpr
+            .replace(/app_name/g, 't.app_name')
+            .replace(/thread_group/g, 't.thread_group')
+            .replace(/label/g, 't.label')
+            .replace(/success/g, 't.success')
+        : null;
+
+      // Outlier-preserving deterministic time-stratified raw sample query
+      const rawRows = await queryAll(
+        conn,
+        `
+        WITH run_starts AS (
+          SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1
+        ),
+        app_thresholds AS (
+          SELECT
+            CAST(run_id AS VARCHAR) AS run_id,
+            ${cardAppExpr} AS app_name,
+            COUNT(*) AS grp_total,
+            QUANTILE_CONT(GREATEST(elapsed, 0), 0.99) AS p99_thr
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1, 2
+        ),
+        base AS (
+          SELECT
+            CAST(t.run_id AS VARCHAR) AS run_id,
+            ${cardAppExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+            ${seriesExprT ? `${seriesExprT} AS series_name,` : "'' AS series_name,"}
+            ROUND(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0), 1) AS elapsed_sec,
+            CAST(FLOOR(epoch(t.timestamp)) AS BIGINT) AS epoch_sec,
+            ROUND(GREATEST(t.elapsed, 0), 1) AS rt_ms,
+            CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 1 ELSE 0 END AS is_ok,
+            ${txExpr.replace(/label/g, 't.label')} AS tx_name,
+            ath.grp_total,
+            CASE
+              WHEN NOT (${isPassExpr.replace(/success/g, 't.success')}) OR GREATEST(t.elapsed, 0) >= ath.p99_thr THEN 1
+              ELSE 0
+            END AS is_priority
+          FROM ${tbl} t
+          JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+          JOIN app_thresholds ath
+            ON CAST(t.run_id AS VARCHAR) = ath.run_id
+           AND ${cardAppExpr.replace(/app_name/g, 't.app_name')} = ath.app_name
+          WHERE ${whereT}
+        ),
+        ranked AS (
+          SELECT
+            *,
+            ROW_NUMBER() OVER (PARTITION BY run_id, app_name, is_priority ORDER BY elapsed_sec, rt_ms DESC) AS rn,
+            COUNT(*) OVER (PARTITION BY run_id, app_name, is_priority) AS part_cnt
+          FROM base
+        )
+        SELECT
+          run_id,
+          app_name,
+          series_name,
+          elapsed_sec,
+          epoch_sec,
+          rt_ms,
+          is_ok,
+          tx_name
+        FROM ranked
+        WHERE grp_total <= ${maxPoints}
+           OR (
+             is_priority = 1
+             AND (
+               part_cnt <= ${outlierCap}
+               OR ((rn - 1) % CAST(GREATEST(1, CEIL(part_cnt * 1.0 / ${outlierCap})) AS BIGINT)) = 0
+             )
+           )
+           OR (
+             is_priority = 0
+             AND (
+               part_cnt <= ${maxPoints - outlierCap}
+               OR ((rn - 1) % CAST(GREATEST(1, CEIL(part_cnt * 1.0 / ${maxPoints - outlierCap})) AS BIGINT)) = 0
+             )
+           )
+        ORDER BY run_id, app_name, elapsed_sec
+        `
+      );
+
+      const rawByAppRun = new Map();
+      const seriesTotalsByApp = new Map();
+      for (const r of rawRows) {
+        const rid = String(r.run_id);
+        const appName = String(r.app_name || 'Default App');
+        const key = `${appName}||${rid}`;
+        if (!rawByAppRun.has(key)) rawByAppRun.set(key, []);
+        const sName = seriesExpr ? String(r.series_name || 'Unknown') : null;
+        rawByAppRun.get(key).push({
+          xSecs: toNum(r.elapsed_sec, 0),
+          epochSec: toNum(r.epoch_sec, 0),
+          rtMs: toNum(r.rt_ms, 0),
+          ok: toNum(r.is_ok, 1) === 1,
+          tx: String(r.tx_name || ''),
+          seriesName: sName,
+        });
+        if (sName) {
+          if (!seriesTotalsByApp.has(appName)) seriesTotalsByApp.set(appName, new Map());
+          const m = seriesTotalsByApp.get(appName);
+          m.set(sName, (m.get(sName) || 0) + 1);
+        }
+      }
+
+      const apps = appOrder.map((appName) => {
+        const { seriesList, nameToKey } = buildLegendFromMap(seriesTotalsByApp.get(appName));
+        const curStat = statsByAppRun.get(`${appName}||${rawRunId}`) || {
+          totalSamples: 0, minMs: 0, avgMs: 0, p50Ms: 0, p90Ms: 0, p95Ms: 0, p99Ms: 0, p995Ms: 0, maxMs: 0,
+        };
+        const mapRaw = (list, defaultSeriesKey) =>
+          (list || []).slice(0, maxPoints).map((pt) => ({
+            xSecs: pt.xSecs,
+            label: xMode === 'clock' ? fmtClock(pt.epochSec, true) : fmtElapsed(pt.xSecs),
+            rtMs: pt.rtMs,
+            ok: pt.ok,
+            tx: pt.tx,
+            seriesKey: pt.seriesName ? nameToKey.get(pt.seriesName) || 's_other' : defaultSeriesKey,
+          }));
+
+        const curRawPoints = mapRaw(rawByAppRun.get(`${appName}||${rawRunId}`), 'current');
+        const baselines = baselineEntries
+          .map((be, bIdx) => {
+            const bStat = statsByAppRun.get(`${appName}||${be.rawId}`);
+            if (!bStat || bStat.totalSamples === 0) return null;
+            const bRawPoints = mapRaw(rawByAppRun.get(`${appName}||${be.rawId}`), `base_${bIdx}`);
+            return {
+              runId: be.runId,
+              label: be.label,
+              totalSamples: bStat.totalSamples,
+              sampled: bStat.totalSamples > bRawPoints.length,
+              minMs: bStat.minMs,
+              avgMs: bStat.avgMs,
+              p50Ms: bStat.p50Ms,
+              p90Ms: bStat.p90Ms,
+              p95Ms: bStat.p95Ms,
+              p99Ms: bStat.p99Ms,
+              p995Ms: bStat.p995Ms,
+              maxMs: bStat.maxMs,
+              points: [],
+              rawPoints: bRawPoints,
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          appName,
+          totalSamples: curStat.totalSamples,
+          sampled: curStat.totalSamples > curRawPoints.length,
+          minMs: curStat.minMs,
+          avgMs: curStat.avgMs,
+          p50Ms: curStat.p50Ms,
+          p90Ms: curStat.p90Ms,
+          p95Ms: curStat.p95Ms,
+          p99Ms: curStat.p99Ms,
+          p995Ms: curStat.p995Ms,
+          maxMs: curStat.maxMs,
+          legendSeries: seriesList,
+          points: [],
+          rawPoints: curRawPoints,
+          baselines,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        granularity: 'raw',
+        bucketSecs,
+        maxPoints,
+        xMode,
+        legendBy,
+        apps,
+      });
+    }
+
+    // Aggregated path: bucketed P50 / P90 / P95 / P99 / Avg / Max
+    const [bucketRows, seriesBucketRows] = await Promise.all([
+      queryAll(
+        conn,
+        `
+        WITH run_starts AS (
+          SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1
+        )
+        SELECT
+          CAST(t.run_id AS VARCHAR) AS run_id,
+          ${cardAppExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          COUNT(*) AS tx_count,
+          SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count,
+          ROUND(AVG(GREATEST(t.elapsed, 0)), 1) AS avg_ms,
+          ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.50), 1) AS p50_ms,
+          ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.90), 1) AS p90_ms,
+          ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.95), 1) AS p95_ms,
+          ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.99), 1) AS p99_ms,
+          ROUND(MAX(GREATEST(t.elapsed, 0)), 1) AS max_ms
+        FROM ${tbl} t
+        JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+        WHERE ${whereT}
+        GROUP BY 1, 2, 3, 4
+        ORDER BY 1, 2, 3
+        `
+      ),
+      seriesExpr
+        ? queryAll(
+            conn,
+            `
+            WITH run_starts AS (
+              SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+              FROM ${tbl}
+              WHERE ${where}
+              GROUP BY 1
+            )
+            SELECT
+              CAST(t.run_id AS VARCHAR) AS run_id,
+              ${cardAppExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+              ${seriesExpr.replace(/app_name/g, 't.app_name').replace(/thread_group/g, 't.thread_group').replace(/label/g, 't.label').replace(/success/g, 't.success')} AS series_name,
+              CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+              CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+              COUNT(*) AS tx_count,
+              ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.95), 1) AS p95_ms
+            FROM ${tbl} t
+            JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+            WHERE ${whereT}
+            GROUP BY 1, 2, 3, 4, 5
+            ORDER BY 1, 2, 4
+            `
+          )
+        : Promise.resolve([]),
+    ]);
+
+    const bucketsByAppRun = new Map();
+    for (const r of bucketRows) {
+      const key = `${String(r.app_name || 'Default App')}||${String(r.run_id)}`;
+      if (!bucketsByAppRun.has(key)) bucketsByAppRun.set(key, []);
+      bucketsByAppRun.get(key).push({
+        elapsedIdx: toNum(r.elapsed_idx, 0),
+        clockEpoch: toNum(r.clock_epoch, 0),
+        count: toNum(r.tx_count, 0),
+        errorCount: toNum(r.err_count, 0),
+        avgMs: toNum(r.avg_ms, 0),
+        p50Ms: toNum(r.p50_ms, 0),
+        p90Ms: toNum(r.p90_ms, 0),
+        p95Ms: toNum(r.p95_ms, 0),
+        p99Ms: toNum(r.p99_ms, 0),
+        maxMs: toNum(r.max_ms, 0),
+      });
+    }
+
+    const seriesTotalsByApp = new Map();
+    const seriesByAppRunBucket = new Map();
+    for (const r of seriesBucketRows) {
+      const appName = String(r.app_name || 'Default App');
+      const rid = String(r.run_id);
+      const sName = String(r.series_name || 'Unknown');
+      const bKey = xMode === 'clock' ? toNum(r.clock_epoch, 0) : toNum(r.elapsed_idx, 0);
+      if (!seriesTotalsByApp.has(appName)) seriesTotalsByApp.set(appName, new Map());
+      const tm = seriesTotalsByApp.get(appName);
+      tm.set(sName, (tm.get(sName) || 0) + toNum(r.tx_count, 0));
+      const mapKey = `${appName}||${rid}||${bKey}`;
+      if (!seriesByAppRunBucket.has(mapKey)) seriesByAppRunBucket.set(mapKey, []);
+      seriesByAppRunBucket.get(mapKey).push({ seriesName: sName, p95Ms: toNum(r.p95_ms, 0) });
+    }
+
+    const buildAlignedAggPoints = (appName, rid, rawList, allKeys, seriesList, nameToKey) => {
+      const isClock = xMode === 'clock';
+      const byKey = new Map();
+      for (const b of rawList) {
+        const k = isClock ? b.clockEpoch : b.elapsedIdx;
+        byKey.set(k, b);
+      }
+      const keysToUse = allKeys && allKeys.length > 0 ? allKeys : [...byKey.keys()].sort((a, b) => a - b);
+      return keysToUse.map((k, idx) => {
+        const found = byKey.get(k);
+        const elapsedSecs = isClock ? idx * bucketSecs : k * bucketSecs;
+        const pt = {
+          bucketIdx: isClock ? idx : k,
+          elapsedSecs,
+          label: isClock ? fmtClock(k, bucketSecs < 60) : fmtElapsed(elapsedSecs),
+          count: found ? found.count : 0,
+          errorCount: found ? found.errorCount : 0,
+          avgMs: found ? found.avgMs : null,
+          p50Ms: found ? found.p50Ms : null,
+          p90Ms: found ? found.p90Ms : null,
+          p95Ms: found ? found.p95Ms : null,
+          p99Ms: found ? found.p99Ms : null,
+          maxMs: found ? found.maxMs : null,
+        };
+        if (seriesList.length > 0) {
+          const bd = {};
+          const items = seriesByAppRunBucket.get(`${appName}||${rid}||${k}`) || [];
+          for (const it of items) {
+            const sk = nameToKey.get(it.seriesName) || 's_other';
+            if (bd[sk] === undefined || it.p95Ms > bd[sk]) bd[sk] = it.p95Ms;
+          }
+          pt.breakdownP95 = bd;
+        }
+        return pt;
+      });
+    };
+
+    const apps = appOrder.map((appName) => {
+      const { seriesList, nameToKey } = buildLegendFromMap(seriesTotalsByApp.get(appName));
+      const curStat = statsByAppRun.get(`${appName}||${rawRunId}`) || {
+        totalSamples: 0, minMs: 0, avgMs: 0, p50Ms: 0, p90Ms: 0, p95Ms: 0, p99Ms: 0, p995Ms: 0, maxMs: 0,
+      };
+
+      let sharedElapsedKeys = null;
+      if (xMode === 'elapsed') {
+        let maxIdx = 0;
+        for (const rid of allRawIds) {
+          const list = bucketsByAppRun.get(`${appName}||${rid}`) || [];
+          for (const b of list) {
+            if (b.elapsedIdx > maxIdx) maxIdx = b.elapsedIdx;
+          }
+        }
+        sharedElapsedKeys = [];
+        for (let i = 0; i <= maxIdx; i++) sharedElapsedKeys.push(i);
+      }
+
+      const curPoints = buildAlignedAggPoints(
+        appName,
+        rawRunId,
+        bucketsByAppRun.get(`${appName}||${rawRunId}`) || [],
+        xMode === 'elapsed' ? sharedElapsedKeys : null,
+        seriesList,
+        nameToKey
+      );
+
+      const baselines = baselineEntries
+        .map((be) => {
+          const bStat = statsByAppRun.get(`${appName}||${be.rawId}`);
+          if (!bStat || bStat.totalSamples === 0) return null;
+          const bPoints = buildAlignedAggPoints(
+            appName,
+            be.rawId,
+            bucketsByAppRun.get(`${appName}||${be.rawId}`) || [],
+            xMode === 'elapsed' ? sharedElapsedKeys : null,
+            seriesList,
+            nameToKey
+          );
+          return {
+            runId: be.runId,
+            label: be.label,
+            totalSamples: bStat.totalSamples,
+            sampled: false,
+            minMs: bStat.minMs,
+            avgMs: bStat.avgMs,
+            p50Ms: bStat.p50Ms,
+            p90Ms: bStat.p90Ms,
+            p95Ms: bStat.p95Ms,
+            p99Ms: bStat.p99Ms,
+            p995Ms: bStat.p995Ms,
+            maxMs: bStat.maxMs,
+            points: bPoints,
+            rawPoints: [],
+          };
+        })
+        .filter(Boolean);
+
+      return {
+        appName,
+        totalSamples: curStat.totalSamples,
+        sampled: false,
+        minMs: curStat.minMs,
+        avgMs: curStat.avgMs,
+        p50Ms: curStat.p50Ms,
+        p90Ms: curStat.p90Ms,
+        p95Ms: curStat.p95Ms,
+        p99Ms: curStat.p99Ms,
+        p995Ms: curStat.p995Ms,
+        maxMs: curStat.maxMs,
+        legendSeries: seriesList,
+        points: curPoints,
+        rawPoints: [],
+        baselines,
+      };
+    });
+
+    return res.json({
+      ok: true,
+      runId: fullCurrentId,
+      baselineRunIds: baselineEntries.map((b) => b.runId),
+      granularity: 'aggregated',
+      bucketSecs,
+      maxPoints,
+      xMode,
+      legendBy,
+      apps,
+    });
+  } catch (err) {
+    console.error('[dashboard-api] RT Over Time query failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'RT Over Time query failed.' });
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
+  }
+});
+
+// ============================================================
+// ADMIN ADVANCED DIAGNOSTICS (latency-breakdown | scalability | percentiles | errors-over-time)
+// ============================================================
+app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => {
+  const { dbPath, excludedLabels, includedLabels, timezone } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.status(404).json({ ok: false, error: 'DuckDB vault not found.' });
+  }
+
+  const kind = String(req.params.kind || '').trim().toLowerCase();
+  if (
+    ![
+      'latency-breakdown',
+      'scalability',
+      'percentiles',
+      'errors-over-time',
+      'top-bottlenecks',
+      'network-payload',
+    ].includes(kind)
+  ) {
+    return res.status(400).json({ ok: false, error: `Unsupported diagnostic chart kind: ${kind}` });
+  }
+
+  const fullCurrentId = String(req.params.runId || '');
+  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const parsedBucket = Math.round(Number(req.query.bucketSecs));
+  const bucketSecs = Number.isFinite(parsedBucket) ? Math.min(3600, Math.max(1, parsedBucket)) : 60;
+  const xMode = String(req.query.xMode || 'elapsed').toLowerCase() === 'clock' ? 'clock' : 'elapsed';
+  const viewMode = String(req.query.viewMode || 'over-time').toLowerCase() === 'by-transaction' ? 'by-transaction' : 'over-time';
+  const xAxisMode = String(req.query.xAxisMode || 'vus').toLowerCase() === 'time' ? 'time' : 'vus';
+  const rawRankBy = String(req.query.rankBy || 'time-impact').toLowerCase();
+  const rankBy = rawRankBy === 'p95' || rawRankBy === 'errors' ? rawRankBy : 'time-impact';
+  const topN = Math.min(30, Math.max(5, Math.round(Number(req.query.topN) || 15)));
+
+  const rawBaselineIds = parseListParam(req.query.baselineIds ?? req.query.baselines);
+  const seenBaseRaw = new Set([rawRunId]);
+  const baselineEntries = [];
+  for (const fullId of rawBaselineIds) {
+    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
+    seenBaseRaw.add(cleanRaw);
+    baselineEntries.push({ runId: String(fullId), rawId: cleanRaw, label: `#${cleanRaw}` });
+    if (baselineEntries.length >= 4) break;
+  }
+
+  const appValues = parseListParam(req.query.apps ?? req.query.app);
+  const appMode = req.query.appMode === 'exclude' ? 'exclude' : 'include';
+  const scenValues = parseListParam(req.query.scenarios ?? req.query.scenario);
+  const scenMode = req.query.scenarioMode === 'exclude' ? 'exclude' : 'include';
+  const epValues = parseListParam(req.query.endpoints ?? req.query.endpoint);
+  const epMode = req.query.endpointMode === 'exclude' ? 'exclude' : 'include';
+
+  const fmtElapsed = (secs) => {
+    const s = Math.max(0, Math.floor(Number(secs) || 0));
+    const hh = Math.floor(s / 3600);
+    const mm = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    return hh > 0
+      ? `+${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+      : `+${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+  const fmtClock = (epochSec) =>
+    bucketSecs < 60 ? formatHms(Number(epochSec) * 1000, timezone) : formatHm(Number(epochSec), timezone);
+
+  const instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+  const conn = await instance.connect();
+  try {
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    const tbl = tbls.includes('performance_history')
+      ? 'performance_history'
+      : tbls.find((t) => t.startsWith('performance_history_'));
+    if (!tbl) {
+      return res.json({ ok: true, kind, runId: fullCurrentId, baselineRunIds: [], apps: [] });
+    }
+
+    const allRawIds = [rawRunId, ...baselineEntries.map((b) => b.rawId)];
+    const runIdListSql = allRawIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
+    const isPassExpr = "LOWER(TRIM(CAST(success AS VARCHAR))) IN ('true', 'yes', '1')";
+    const appExpr = "COALESCE(NULLIF(TRIM(CAST(app_name AS VARCHAR)), ''), 'Default App')";
+    const scenExpr = "COALESCE(NULLIF(TRIM(REGEXP_REPLACE(CAST(thread_group AS VARCHAR), '\\s+\\d+-\\d+$', '')), ''), 'Default Scenario')";
+    const txExpr = "COALESCE(NULLIF(TRIM(CAST(label AS VARCHAR)), ''), 'Unknown Transaction')";
+
+    let where = `CAST(run_id AS VARCHAR) IN (${runIdListSql}) AND timestamp IS NOT NULL AND elapsed IS NOT NULL`;
+    for (const s of HARDCODED_EXCLUDED_SUBSTRINGS) {
+      where += ` AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%${s.replace(/'/g, "''")}%'`;
+    }
+    if (excludedLabels.length > 0) {
+      where += ` AND label NOT IN (${excludedLabels.map((l) => `'${l.replace(/'/g, "''")}'`).join(', ')})`;
+    }
+    where += buildInclusionSqlClause(includedLabels);
+    where += buildSqlFilterClause(appExpr, appValues, appMode);
+    where += buildSqlFilterClause(scenExpr, scenValues, scenMode);
+    where += buildSqlFilterClause('CAST(label AS VARCHAR)', epValues, epMode);
+
+    const whereT = where
+      .replace(/\brun_id\b/g, 't.run_id')
+      .replace(/\btimestamp\b/g, 't.timestamp')
+      .replace(/\belapsed\b/g, 't.elapsed')
+      .replace(/\blabel\b/g, 't.label')
+      .replace(/\bapp_name\b/g, 't.app_name')
+      .replace(/\bthread_group\b/g, 't.thread_group');
+
+    // ---------------------------------------------------------
+    // 1. LATENCY BREAKDOWN (Connect vs Server TTFB vs Download)
+    // ---------------------------------------------------------
+    if (kind === 'latency-breakdown') {
+      const connExpr = 'LEAST(GREATEST(COALESCE(Connect, 0), 0), GREATEST(elapsed, 0))';
+      const latCapExpr = 'GREATEST(LEAST(COALESCE(Latency, 0), GREATEST(elapsed, 0)), LEAST(GREATEST(COALESCE(Connect, 0), 0), GREATEST(elapsed, 0)))';
+      const ttfbExpr = `GREATEST(${latCapExpr} - ${connExpr}, 0)`;
+      const dlExpr = `GREATEST(GREATEST(elapsed, 0) - ${latCapExpr}, 0)`;
+
+      const connExprT = connExpr.replace(/\bConnect\b/g, 't.Connect').replace(/\belapsed\b/g, 't.elapsed');
+      const ttfbExprT = ttfbExpr.replace(/\bConnect\b/g, 't.Connect').replace(/\bLatency\b/g, 't.Latency').replace(/\belapsed\b/g, 't.elapsed');
+      const dlExprT = dlExpr.replace(/\bConnect\b/g, 't.Connect').replace(/\bLatency\b/g, 't.Latency').replace(/\belapsed\b/g, 't.elapsed');
+
+      const [sumRows, detailRows] = await Promise.all([
+        queryAll(
+          conn,
+          `
+          SELECT
+            CAST(run_id AS VARCHAR) AS run_id,
+            ${appExpr} AS app_name,
+            COUNT(*) AS total_samples,
+            ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_total,
+            ROUND(AVG(${connExpr}), 1) AS avg_connect,
+            ROUND(AVG(${ttfbExpr}), 1) AS avg_ttfb,
+            ROUND(AVG(${dlExpr}), 1) AS avg_download
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1, 2
+          ORDER BY 1, 3 DESC
+          `
+        ),
+        viewMode === 'by-transaction'
+          ? queryAll(
+              conn,
+              `
+              SELECT
+                CAST(run_id AS VARCHAR) AS run_id,
+                ${appExpr} AS app_name,
+                ${txExpr} AS tx_name,
+                COUNT(*) AS tx_count,
+                ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_total,
+                ROUND(AVG(${connExpr}), 1) AS avg_connect,
+                ROUND(AVG(${ttfbExpr}), 1) AS avg_ttfb,
+                ROUND(AVG(${dlExpr}), 1) AS avg_download
+              FROM ${tbl}
+              WHERE ${where}
+              GROUP BY 1, 2, 3
+              ORDER BY 1, 2, 5 DESC
+              `
+            )
+          : queryAll(
+              conn,
+              `
+              WITH run_starts AS (
+                SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+                FROM ${tbl}
+                WHERE ${where}
+                GROUP BY 1
+              )
+              SELECT
+                CAST(t.run_id AS VARCHAR) AS run_id,
+                ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+                CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+                CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+                COUNT(*) AS tx_count,
+                ROUND(AVG(${connExprT}), 1) AS connect_ms,
+                ROUND(AVG(${ttfbExprT}), 1) AS ttfb_ms,
+                ROUND(AVG(${dlExprT}), 1) AS download_ms,
+                ROUND(AVG(GREATEST(t.elapsed, 0)), 1) AS total_ms
+              FROM ${tbl} t
+              JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+              WHERE ${whereT}
+              GROUP BY 1, 2, 3, 4
+              ORDER BY 1, 2, 3
+              `
+            ),
+      ]);
+
+      const sumByAppRun = new Map();
+      const appOrder = [];
+      const seenApps = new Set();
+      for (const s of sumRows) {
+        const appName = String(s.app_name || 'Default App');
+        if (!seenApps.has(appName)) {
+          seenApps.add(appName);
+          appOrder.push(appName);
+        }
+        sumByAppRun.set(`${appName}||${String(s.run_id)}`, s);
+      }
+
+      const detailsByAppRun = new Map();
+      for (const r of detailRows) {
+        const key = `${String(r.app_name || 'Default App')}||${String(r.run_id)}`;
+        if (!detailsByAppRun.has(key)) detailsByAppRun.set(key, []);
+        detailsByAppRun.get(key).push(r);
+      }
+
+      const mapBreakdownPts = (rawList) =>
+        viewMode === 'by-transaction'
+          ? (rawList || []).slice(0, topN).map((r) => ({
+              label: String(r.tx_name || 'Unknown'),
+              count: toNum(r.tx_count, 0),
+              connectMs: toNum(r.avg_connect, 0),
+              ttfbMs: toNum(r.avg_ttfb, 0),
+              downloadMs: toNum(r.avg_download, 0),
+              totalMs: toNum(r.avg_total, 0),
+            }))
+          : (rawList || []).map((r) => ({
+              label:
+                xMode === 'clock'
+                  ? fmtClock(toNum(r.clock_epoch, 0))
+                  : fmtElapsed(toNum(r.elapsed_idx, 0) * bucketSecs),
+              count: toNum(r.tx_count, 0),
+              connectMs: toNum(r.connect_ms, 0),
+              ttfbMs: toNum(r.ttfb_ms, 0),
+              downloadMs: toNum(r.download_ms, 0),
+              totalMs: toNum(r.total_ms, 0),
+            }));
+
+      const apps = appOrder.map((appName) => {
+        const s = sumByAppRun.get(`${appName}||${rawRunId}`);
+        const avgTotal = Math.max(0.1, s ? toNum(s.avg_total, 0) : 0);
+        const avgConnect = s ? toNum(s.avg_connect, 0) : 0;
+        const avgTtfb = s ? toNum(s.avg_ttfb, 0) : 0;
+        const avgDownload = s ? toNum(s.avg_download, 0) : 0;
+
+        const baselines = baselineEntries
+          .map((be) => {
+            const bs = sumByAppRun.get(`${appName}||${be.rawId}`);
+            if (!bs) return null;
+            const bTotal = Math.max(0.1, toNum(bs.avg_total, 0));
+            const bConn = toNum(bs.avg_connect, 0);
+            const bTtfb = toNum(bs.avg_ttfb, 0);
+            const bDl = toNum(bs.avg_download, 0);
+            return {
+              runId: be.runId,
+              label: be.label,
+              totalSamples: toNum(bs.total_samples, 0),
+              avgTotalMs: toNum(bs.avg_total, 0),
+              avgConnectMs: bConn,
+              avgTtfbMs: bTtfb,
+              avgDownloadMs: bDl,
+              connectPct: Number(((bConn / bTotal) * 100).toFixed(1)),
+              ttfbPct: Number(((bTtfb / bTotal) * 100).toFixed(1)),
+              downloadPct: Number(((bDl / bTotal) * 100).toFixed(1)),
+              points: mapBreakdownPts(detailsByAppRun.get(`${appName}||${be.rawId}`)),
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          appName,
+          totalSamples: s ? toNum(s.total_samples, 0) : 0,
+          avgTotalMs: s ? toNum(s.avg_total, 0) : 0,
+          avgConnectMs: avgConnect,
+          avgTtfbMs: avgTtfb,
+          avgDownloadMs: avgDownload,
+          connectPct: Number(((avgConnect / avgTotal) * 100).toFixed(1)),
+          ttfbPct: Number(((avgTtfb / avgTotal) * 100).toFixed(1)),
+          downloadPct: Number(((avgDownload / avgTotal) * 100).toFixed(1)),
+          points: mapBreakdownPts(detailsByAppRun.get(`${appName}||${rawRunId}`)),
+          baselines,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        kind,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        viewMode,
+        bucketSecs,
+        xMode,
+        apps,
+      });
+    }
+
+    // ---------------------------------------------------------
+    // 2. SCALABILITY (Knee of the Curve: Active VUs vs TPS & P95)
+    // ---------------------------------------------------------
+    if (kind === 'scalability') {
+      const rows = await queryAll(
+        conn,
+        `
+        WITH run_starts AS (
+          SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1
+        )
+        SELECT
+          CAST(t.run_id AS VARCHAR) AS run_id,
+          ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+          COUNT(*) AS tx_count,
+          ROUND(AVG(COALESCE(t.allThreads, 0)), 0) AS active_vus,
+          ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.95), 1) AS p95_ms,
+          ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.50), 1) AS p50_ms,
+          SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count
+        FROM ${tbl} t
+        JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+        WHERE ${whereT}
+        GROUP BY 1, 2, 3
+        ORDER BY 1, 2, 3
+        `
+      );
+
+      const byAppRun = new Map();
+      const appOrder = [];
+      const seenApps = new Set();
+      for (const r of rows) {
+        const appName = String(r.app_name || 'Default App');
+        const rid = String(r.run_id);
+        if (!seenApps.has(appName)) {
+          seenApps.add(appName);
+          appOrder.push(appName);
+        }
+        const key = `${appName}||${rid}`;
+        if (!byAppRun.has(key)) byAppRun.set(key, []);
+        const count = toNum(r.tx_count, 0);
+        const errs = toNum(r.err_count, 0);
+        byAppRun.get(key).push({
+          elapsedIdx: toNum(r.elapsed_idx, 0),
+          label: fmtElapsed(toNum(r.elapsed_idx, 0) * bucketSecs),
+          activeVus: toNum(r.active_vus, 0),
+          tps: Number((count / bucketSecs).toFixed(2)),
+          p95Ms: toNum(r.p95_ms, 0),
+          p50Ms: toNum(r.p50_ms, 0),
+          errRatePct: count > 0 ? Number(((errs / count) * 100).toFixed(2)) : 0,
+          count,
+        });
+      }
+
+      const aggregateByVuLevel = (sliceList) => {
+        if (xAxisMode === 'time') return sliceList;
+        const maxVu = sliceList.reduce((m, x) => Math.max(m, x.activeVus), 0);
+        const vuStep = maxVu > 500 ? 50 : maxVu > 200 ? 20 : maxVu > 80 ? 10 : maxVu > 25 ? 5 : 1;
+        const grouped = new Map();
+        for (const s of sliceList) {
+          const vuBin = Math.max(1, Math.round(s.activeVus / vuStep) * vuStep);
+          if (!grouped.has(vuBin)) {
+            grouped.set(vuBin, { vuBin, tpsSum: 0, p95Sum: 0, p50Sum: 0, errSum: 0, n: 0, count: 0 });
+          }
+          const g = grouped.get(vuBin);
+          g.tpsSum += s.tps;
+          g.p95Sum += s.p95Ms;
+          g.p50Sum += s.p50Ms;
+          g.errSum += s.errRatePct;
+          g.n += 1;
+          g.count += s.count;
+        }
+        return [...grouped.values()]
+          .sort((a, b) => a.vuBin - b.vuBin)
+          .map((g) => ({
+            label: `${g.vuBin} VUs`,
+            activeVus: g.vuBin,
+            tps: Number((g.tpsSum / g.n).toFixed(2)),
+            p95Ms: Number((g.p95Sum / g.n).toFixed(1)),
+            p50Ms: Number((g.p50Sum / g.n).toFixed(1)),
+            errRatePct: Number((g.errSum / g.n).toFixed(2)),
+            count: g.count,
+          }));
+      };
+
+      const apps = appOrder.map((appName) => {
+        const curSlices = byAppRun.get(`${appName}||${rawRunId}`) || [];
+        const curPts = aggregateByVuLevel(curSlices);
+        const peakVus = curSlices.reduce((m, x) => Math.max(m, x.activeVus), 0);
+        const peakTps = curSlices.reduce((m, x) => Math.max(m, x.tps), 0);
+        const peakP95 = curSlices.reduce((m, x) => Math.max(m, x.p95Ms), 0);
+        const totalSamples = curSlices.reduce((acc, x) => acc + x.count, 0);
+
+        const baselines = baselineEntries
+          .map((be) => {
+            const bSlices = byAppRun.get(`${appName}||${be.rawId}`) || [];
+            if (bSlices.length === 0) return null;
+            return {
+              runId: be.runId,
+              label: be.label,
+              peakVus: bSlices.reduce((m, x) => Math.max(m, x.activeVus), 0),
+              peakTps: bSlices.reduce((m, x) => Math.max(m, x.tps), 0),
+              peakP95Ms: bSlices.reduce((m, x) => Math.max(m, x.p95Ms), 0),
+              points: aggregateByVuLevel(bSlices),
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          appName,
+          totalSamples,
+          peakVus,
+          peakTps,
+          peakP95Ms: peakP95,
+          points: curPts,
+          baselines,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        kind,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        bucketSecs,
+        xAxisMode,
+        apps,
+      });
+    }
+
+    // ---------------------------------------------------------
+    // 3. PERCENTILE PROFILE / TAIL-LATENCY CURVE (P10 -> P99.9)
+    // ---------------------------------------------------------
+    if (kind === 'percentiles') {
+      const rows = await queryAll(
+        conn,
+        `
+        SELECT
+          CAST(run_id AS VARCHAR) AS run_id,
+          ${appExpr} AS app_name,
+          COUNT(*) AS total_samples,
+          ROUND(MIN(GREATEST(elapsed, 0)), 1) AS min_ms,
+          ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_ms,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.10), 1) AS p10,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.25), 1) AS p25,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.50), 1) AS p50,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.75), 1) AS p75,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.90), 1) AS p90,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.95), 1) AS p95,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.98), 1) AS p98,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.99), 1) AS p99,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.995), 1) AS p995,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.999), 1) AS p999,
+          ROUND(MAX(GREATEST(elapsed, 0)), 1) AS max_ms
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY 1, 2
+        `
+      );
+
+      const PCT_KEYS = [
+        { col: 'p10', label: 'P10' },
+        { col: 'p25', label: 'P25' },
+        { col: 'p50', label: 'P50' },
+        { col: 'p75', label: 'P75' },
+        { col: 'p90', label: 'P90' },
+        { col: 'p95', label: 'P95' },
+        { col: 'p98', label: 'P98' },
+        { col: 'p99', label: 'P99' },
+        { col: 'p995', label: 'P99.5' },
+        { col: 'p999', label: 'P99.9' },
+      ];
+
+      const byAppRun = new Map();
+      const appOrder = [];
+      const seenApps = new Set();
+      for (const r of rows) {
+        const appName = String(r.app_name || 'Default App');
+        if (!seenApps.has(appName)) {
+          seenApps.add(appName);
+          appOrder.push(appName);
+        }
+        byAppRun.set(`${appName}||${String(r.run_id)}`, r);
+      }
+
+      const apps = appOrder.map((appName) => {
+        const cur = byAppRun.get(`${appName}||${rawRunId}`);
+        const curP50 = cur ? toNum(cur.p50, 0) : 0;
+        const curP99 = cur ? toNum(cur.p99, 0) : 0;
+        const points = PCT_KEYS.map((pk) => ({
+          pctLabel: pk.label,
+          ms: cur ? toNum(cur[pk.col], 0) : 0,
+        }));
+        const baselines = baselineEntries
+          .map((be) => {
+            const b = byAppRun.get(`${appName}||${be.rawId}`);
+            if (!b) return null;
+            return {
+              runId: be.runId,
+              label: be.label,
+              totalSamples: toNum(b.total_samples, 0),
+              p50Ms: toNum(b.p50, 0),
+              p95Ms: toNum(b.p95, 0),
+              p99Ms: toNum(b.p99, 0),
+              p999Ms: toNum(b.p999, 0),
+              points: PCT_KEYS.map((pk) => ({
+                pctLabel: pk.label,
+                ms: toNum(b[pk.col], 0),
+              })),
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          appName,
+          totalSamples: cur ? toNum(cur.total_samples, 0) : 0,
+          minMs: cur ? toNum(cur.min_ms, 0) : 0,
+          avgMs: cur ? toNum(cur.avg_ms, 0) : 0,
+          p50Ms: curP50,
+          p95Ms: cur ? toNum(cur.p95, 0) : 0,
+          p99Ms: curP99,
+          p999Ms: cur ? toNum(cur.p999, 0) : 0,
+          maxMs: cur ? toNum(cur.max_ms, 0) : 0,
+          tailRatio: curP50 > 0 ? Number((curP99 / curP50).toFixed(2)) : 0,
+          points,
+          baselines,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        kind,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        apps,
+      });
+    }
+
+    // ---------------------------------------------------------
+    // 5. TOP BOTTLENECKS (Pareto / Time-Impact Ranking)
+    // ---------------------------------------------------------
+    if (kind === 'top-bottlenecks') {
+      const rows = await queryAll(
+        conn,
+        `
+        SELECT
+          CAST(run_id AS VARCHAR) AS run_id,
+          ${appExpr} AS app_name,
+          ${txExpr} AS tx_name,
+          COUNT(*) AS tx_count,
+          SUM(CASE WHEN ${isPassExpr} THEN 0 ELSE 1 END) AS err_count,
+          ROUND(AVG(GREATEST(elapsed, 0)), 1) AS avg_ms,
+          ROUND(QUANTILE_CONT(GREATEST(elapsed, 0), 0.95), 1) AS p95_ms,
+          ROUND(SUM(GREATEST(elapsed, 0)), 1) AS total_time_ms
+        FROM ${tbl}
+        WHERE ${where}
+        GROUP BY 1, 2, 3
+        `
+      );
+
+      const byAppRun = new Map();
+      const appOrder = [];
+      const seenApps = new Set();
+      for (const r of rows) {
+        const appName = String(r.app_name || 'Default App');
+        const rid = String(r.run_id);
+        if (!seenApps.has(appName)) {
+          seenApps.add(appName);
+          appOrder.push(appName);
+        }
+        const k = `${appName}||${rid}`;
+        if (!byAppRun.has(k)) byAppRun.set(k, []);
+        byAppRun.get(k).push({
+          label: String(r.tx_name || 'Unknown'),
+          count: toNum(r.tx_count, 0),
+          errorCount: toNum(r.err_count, 0),
+          avgMs: toNum(r.avg_ms, 0),
+          p95Ms: toNum(r.p95_ms, 0),
+          totalTimeMs: toNum(r.total_time_ms, 0),
+        });
+      }
+
+      const buildRanked = (list) => {
+        const totalSamples = list.reduce((a, x) => a + x.count, 0);
+        const totalTimeMs = list.reduce((a, x) => a + x.totalTimeMs, 0);
+        const sorted = [...list].sort((a, b) => {
+          if (rankBy === 'p95') return b.p95Ms - a.p95Ms;
+          if (rankBy === 'errors') return b.errorCount - a.errorCount || b.p95Ms - a.p95Ms;
+          return b.totalTimeMs - a.totalTimeMs;
+        });
+        let cumMs = 0;
+        const withShare = sorted.map((it) => {
+          const sharePct = totalTimeMs > 0 ? Number(((it.totalTimeMs / totalTimeMs) * 100).toFixed(1)) : 0;
+          cumMs += it.totalTimeMs;
+          const cumSharePct = totalTimeMs > 0 ? Number(((cumMs / totalTimeMs) * 100).toFixed(1)) : 0;
+          return {
+            ...it,
+            totalTimeSec: Number((it.totalTimeMs / 1000).toFixed(1)),
+            timeSharePct: sharePct,
+            cumSharePct,
+          };
+        });
+        const topItems = withShare.slice(0, topN);
+        const top3SharePct = withShare.slice(0, 3).reduce((a, x) => a + x.timeSharePct, 0);
+        const top5SharePct = withShare.slice(0, 5).reduce((a, x) => a + x.timeSharePct, 0);
+        return {
+          totalSamples,
+          totalTimeSec: Number((totalTimeMs / 1000).toFixed(1)),
+          top3SharePct: Number(Math.min(100, top3SharePct).toFixed(1)),
+          top5SharePct: Number(Math.min(100, top5SharePct).toFixed(1)),
+          topEndpoint: topItems[0]?.label || '—',
+          items: topItems,
+        };
+      };
+
+      const apps = appOrder.map((appName) => {
+        const cur = buildRanked(byAppRun.get(`${appName}||${rawRunId}`) || []);
+        const baselines = baselineEntries
+          .map((be) => {
+            const list = byAppRun.get(`${appName}||${be.rawId}`) || [];
+            if (list.length === 0) return null;
+            const b = buildRanked(list);
+            return { runId: be.runId, label: be.label, ...b };
+          })
+          .filter(Boolean);
+        return { appName, ...cur, baselines };
+      });
+
+      return res.json({
+        ok: true,
+        kind,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        rankBy,
+        topN,
+        apps,
+      });
+    }
+
+    // ---------------------------------------------------------
+    // 6. NETWORK THROUGHPUT & PAYLOAD SIZE OVER TIME
+    // ---------------------------------------------------------
+    if (kind === 'network-payload') {
+      const [sumRows, bucketRows] = await Promise.all([
+        queryAll(
+          conn,
+          `
+          SELECT
+            CAST(run_id AS VARCHAR) AS run_id,
+            ${appExpr} AS app_name,
+            COUNT(*) AS total_samples,
+            MIN(epoch(timestamp)) AS min_epoch,
+            MAX(epoch(timestamp)) AS max_epoch,
+            SUM(GREATEST(COALESCE(bytes, 0), 0)) AS sum_rx_bytes,
+            SUM(GREATEST(COALESCE(sentBytes, 0), 0)) AS sum_tx_bytes
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1, 2
+          `
+        ),
+        queryAll(
+          conn,
+          `
+          WITH run_starts AS (
+            SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+            FROM ${tbl}
+            WHERE ${where}
+            GROUP BY 1
+          )
+          SELECT
+            CAST(t.run_id AS VARCHAR) AS run_id,
+            ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+            CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+            CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+            COUNT(*) AS tx_count,
+            SUM(GREATEST(COALESCE(t.bytes, 0), 0)) AS rx_bytes,
+            SUM(GREATEST(COALESCE(t.sentBytes, 0), 0)) AS tx_bytes
+          FROM ${tbl} t
+          JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+          WHERE ${whereT}
+          GROUP BY 1, 2, 3, 4
+          ORDER BY 1, 2, 3
+          `
+        ),
+      ]);
+
+      const sumByAppRun = new Map();
+      const appOrder = [];
+      const seenApps = new Set();
+      for (const s of sumRows) {
+        const appName = String(s.app_name || 'Default App');
+        if (!seenApps.has(appName)) {
+          seenApps.add(appName);
+          appOrder.push(appName);
+        }
+        sumByAppRun.set(`${appName}||${String(s.run_id)}`, s);
+      }
+
+      const bByAppRun = new Map();
+      for (const r of bucketRows) {
+        const k = `${String(r.app_name || 'Default App')}||${String(r.run_id)}`;
+        if (!bByAppRun.has(k)) bByAppRun.set(k, []);
+        bByAppRun.get(k).push({
+          elapsedIdx: toNum(r.elapsed_idx, 0),
+          clockEpoch: toNum(r.clock_epoch, 0),
+          count: toNum(r.tx_count, 0),
+          rxBytes: toNum(r.rx_bytes, 0),
+          txBytes: toNum(r.tx_bytes, 0),
+        });
+      }
+
+      const buildNetPts = (appName, rid, allKeys) => {
+        const list = bByAppRun.get(`${appName}||${rid}`) || [];
+        const isClock = xMode === 'clock';
+        const byK = new Map();
+        for (const x of list) byK.set(isClock ? x.clockEpoch : x.elapsedIdx, x);
+        const keys = allKeys && allKeys.length > 0 ? allKeys : [...byK.keys()].sort((a, b) => a - b);
+        let peakRxKbSec = 0;
+        const points = keys.map((k, idx) => {
+          const f = byK.get(k);
+          const count = f ? f.count : 0;
+          const rxBytes = f ? f.rxBytes : 0;
+          const txBytes = f ? f.txBytes : 0;
+          const rxKbPerSec = Number((rxBytes / 1024 / bucketSecs).toFixed(2));
+          const txKbPerSec = Number((txBytes / 1024 / bucketSecs).toFixed(2));
+          if (rxKbPerSec > peakRxKbSec) peakRxKbSec = rxKbPerSec;
+          return {
+            label: isClock ? fmtClock(k) : fmtElapsed((isClock ? idx : k) * bucketSecs),
+            count,
+            rxKbPerSec,
+            txKbPerSec,
+            rxMbPerSec: Number((rxBytes / 1048576 / bucketSecs).toFixed(3)),
+            txMbPerSec: Number((txBytes / 1048576 / bucketSecs).toFixed(3)),
+            avgRxKbPerTx: count > 0 ? Number((rxBytes / 1024 / count).toFixed(2)) : 0,
+            avgTxKbPerTx: count > 0 ? Number((txBytes / 1024 / count).toFixed(2)) : 0,
+          };
+        });
+        return { points, peakRxKbSec };
+      };
+
+      const apps = appOrder.map((appName) => {
+        let sharedElapsedKeys = null;
+        if (xMode === 'elapsed') {
+          let maxIdx = 0;
+          for (const rid of allRawIds) {
+            for (const b of bByAppRun.get(`${appName}||${rid}`) || []) {
+              if (b.elapsedIdx > maxIdx) maxIdx = b.elapsedIdx;
+            }
+          }
+          sharedElapsedKeys = [];
+          for (let i = 0; i <= maxIdx; i++) sharedElapsedKeys.push(i);
+        }
+
+        const buildSummary = (rid) => {
+          const s = sumByAppRun.get(`${appName}||${rid}`);
+          const totalSamples = s ? toNum(s.total_samples, 0) : 0;
+          const dur = s ? Math.max(bucketSecs, Math.round(toNum(s.max_epoch, 0) - toNum(s.min_epoch, 0))) : bucketSecs;
+          const rxBytes = s ? toNum(s.sum_rx_bytes, 0) : 0;
+          const txBytes = s ? toNum(s.sum_tx_bytes, 0) : 0;
+          const built = buildNetPts(appName, rid, xMode === 'elapsed' ? sharedElapsedKeys : null);
+          return {
+            totalSamples,
+            totalRxMb: Number((rxBytes / 1048576).toFixed(2)),
+            totalTxMb: Number((txBytes / 1048576).toFixed(2)),
+            avgRxKbPerSec: Number((rxBytes / 1024 / dur).toFixed(1)),
+            peakRxKbPerSec: built.peakRxKbSec,
+            avgRxKbPerTx: totalSamples > 0 ? Number((rxBytes / 1024 / totalSamples).toFixed(2)) : 0,
+            avgTxKbPerTx: totalSamples > 0 ? Number((txBytes / 1024 / totalSamples).toFixed(2)) : 0,
+            points: built.points,
+          };
+        };
+
+        const cur = buildSummary(rawRunId);
+        const baselines = baselineEntries
+          .map((be) => {
+            if (!sumByAppRun.has(`${appName}||${be.rawId}`)) return null;
+            return { runId: be.runId, label: be.label, ...buildSummary(be.rawId) };
+          })
+          .filter(Boolean);
+
+        return { appName, ...cur, baselines };
+      });
+
+      return res.json({
+        ok: true,
+        kind,
+        runId: fullCurrentId,
+        baselineRunIds: baselineEntries.map((b) => b.runId),
+        bucketSecs,
+        xMode,
+        apps,
+      });
+    }
+
+    // ---------------------------------------------------------
+    // 4. ERRORS & HTTP STATUS OVER TIME
+    // ---------------------------------------------------------
+    const statusExprT = "COALESCE(CAST(TRY_CAST(t.responseCode AS BIGINT) AS VARCHAR), NULLIF(TRIM(CAST(t.responseCode AS VARCHAR)), ''), 'ERR')";
+    const [totRows, errStatusRows] = await Promise.all([
+      queryAll(
+        conn,
+        `
+        WITH run_starts AS (
+          SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1
+        )
+        SELECT
+          CAST(t.run_id AS VARCHAR) AS run_id,
+          ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          COUNT(*) AS total_count,
+          SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count
+        FROM ${tbl} t
+        JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+        WHERE ${whereT}
+        GROUP BY 1, 2, 3, 4
+        ORDER BY 1, 2, 3
+        `
+      ),
+      queryAll(
+        conn,
+        `
+        WITH run_starts AS (
+          SELECT CAST(run_id AS VARCHAR) AS run_id, MIN(epoch(timestamp)) AS start_epoch
+          FROM ${tbl}
+          WHERE ${where}
+          GROUP BY 1
+        )
+        SELECT
+          CAST(t.run_id AS VARCHAR) AS run_id,
+          ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
+          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
+          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          ${statusExprT} AS status_code,
+          COUNT(*) AS err_count
+        FROM ${tbl} t
+        JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
+        WHERE ${whereT} AND NOT (${isPassExpr.replace(/success/g, 't.success')})
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY 1, 2, 3
+        `
+      ),
+    ]);
+
+    const ERR_PALETTE = ['#EF4444', '#F59E0B', '#EC4899', '#A855F7', '#F97316', '#3B82F6', '#14B8A6', '#64748B'];
+    const totByAppRun = new Map();
+    const appOrder = [];
+    const seenApps = new Set();
+    for (const r of totRows) {
+      const appName = String(r.app_name || 'Default App');
+      const rid = String(r.run_id);
+      if (!seenApps.has(appName)) {
+        seenApps.add(appName);
+        appOrder.push(appName);
+      }
+      const key = `${appName}||${rid}`;
+      if (!totByAppRun.has(key)) totByAppRun.set(key, []);
+      totByAppRun.get(key).push({
+        elapsedIdx: toNum(r.elapsed_idx, 0),
+        clockEpoch: toNum(r.clock_epoch, 0),
+        totalCount: toNum(r.total_count, 0),
+        errCount: toNum(r.err_count, 0),
+      });
+    }
+
+    const statusTotalsByApp = new Map();
+    const statusByAppRunBucket = new Map();
+    for (const r of errStatusRows) {
+      const appName = String(r.app_name || 'Default App');
+      const rid = String(r.run_id);
+      const code = String(r.status_code || 'ERR');
+      const cnt = toNum(r.err_count, 0);
+      const bKey = xMode === 'clock' ? toNum(r.clock_epoch, 0) : toNum(r.elapsed_idx, 0);
+      if (!statusTotalsByApp.has(appName)) statusTotalsByApp.set(appName, new Map());
+      const tm = statusTotalsByApp.get(appName);
+      tm.set(code, (tm.get(code) || 0) + cnt);
+      const mk = `${appName}||${rid}||${bKey}`;
+      if (!statusByAppRunBucket.has(mk)) statusByAppRunBucket.set(mk, {});
+      statusByAppRunBucket.get(mk)[code] = (statusByAppRunBucket.get(mk)[code] || 0) + cnt;
+    }
+
+    const apps = appOrder.map((appName) => {
+      const stMap = statusTotalsByApp.get(appName) || new Map();
+      const sortedCodes = [...stMap.entries()].sort((a, b) => b[1] - a[1]);
+      const statusSeries = sortedCodes.slice(0, 8).map(([code], idx) => ({
+        key: `http_${code}`,
+        code,
+        label: `HTTP ${code}`,
+        color: ERR_PALETTE[idx % ERR_PALETTE.length],
+      }));
+
+      const buildErrPts = (rid, allKeys) => {
+        const rawList = totByAppRun.get(`${appName}||${rid}`) || [];
+        const isClock = xMode === 'clock';
+        const byK = new Map();
+        for (const x of rawList) byK.set(isClock ? x.clockEpoch : x.elapsedIdx, x);
+        const keys = allKeys && allKeys.length > 0 ? allKeys : [...byK.keys()].sort((a, b) => a - b);
+        return keys.map((k, idx) => {
+          const found = byK.get(k);
+          const totalCount = found ? found.totalCount : 0;
+          const errorCount = found ? found.errCount : 0;
+          const errorRatePct = totalCount > 0 ? Number(((errorCount / totalCount) * 100).toFixed(2)) : 0;
+          const stObj = statusByAppRunBucket.get(`${appName}||${rid}||${k}`) || {};
+          const byStatus = {};
+          for (const ss of statusSeries) {
+            byStatus[ss.key] = stObj[ss.code] || 0;
+          }
+          return {
+            label: isClock ? fmtClock(k) : fmtElapsed((isClock ? idx : k) * bucketSecs),
+            totalCount,
+            errorCount,
+            errorRatePct,
+            byStatus,
+          };
+        });
+      };
+
+      let sharedElapsedKeys = null;
+      if (xMode === 'elapsed') {
+        let maxIdx = 0;
+        for (const rid of allRawIds) {
+          for (const b of totByAppRun.get(`${appName}||${rid}`) || []) {
+            if (b.elapsedIdx > maxIdx) maxIdx = b.elapsedIdx;
+          }
+        }
+        sharedElapsedKeys = [];
+        for (let i = 0; i <= maxIdx; i++) sharedElapsedKeys.push(i);
+      }
+
+      const curPts = buildErrPts(rawRunId, xMode === 'elapsed' ? sharedElapsedKeys : null);
+      const curTotal = curPts.reduce((a, p) => a + p.totalCount, 0);
+      const curErrs = curPts.reduce((a, p) => a + p.errorCount, 0);
+      const peakErrRate = curPts.reduce((m, p) => Math.max(m, p.errorRatePct), 0);
+
+      const baselines = baselineEntries
+        .map((be) => {
+          const bPts = buildErrPts(be.rawId, xMode === 'elapsed' ? sharedElapsedKeys : null);
+          const bTotal = bPts.reduce((a, p) => a + p.totalCount, 0);
+          if (bTotal === 0) return null;
+          const bErrs = bPts.reduce((a, p) => a + p.errorCount, 0);
+          return {
+            runId: be.runId,
+            label: be.label,
+            totalSamples: bTotal,
+            totalErrors: bErrs,
+            errorRatePct: Number(((bErrs / bTotal) * 100).toFixed(2)),
+            points: bPts,
+          };
+        })
+        .filter(Boolean);
+
+      return {
+        appName,
+        totalSamples: curTotal,
+        totalErrors: curErrs,
+        errorRatePct: curTotal > 0 ? Number(((curErrs / curTotal) * 100).toFixed(2)) : 0,
+        peakErrRatePct: peakErrRate,
+        topStatusCode: sortedCodes[0]?.[0] || 'None',
+        statusSeries,
+        points: curPts,
+        baselines,
+      };
+    });
+
+    return res.json({
+      ok: true,
+      kind,
+      runId: fullCurrentId,
+      baselineRunIds: baselineEntries.map((b) => b.runId),
+      bucketSecs,
+      xMode,
+      apps,
+    });
+  } catch (err) {
+    console.error(`[dashboard-api] Diagnostic (${kind}) query failed:`, err.message);
+    return res.status(500).json({ ok: false, error: err?.message || `Diagnostic (${kind}) query failed.` });
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
+  }
+});
+
+// ============================================================
 // SAVED CUSTOM CHARTS & OBSERVATIONS (DuckDB diagnostic_charts)
 // ============================================================
 
@@ -2700,6 +4661,97 @@ app.post('/api/diagnostic-charts/:chartId/observation/ai', requireAdmin, async (
         `Data Sample (${rawRows.length} rows total, showing up to 40):`,
         sampleLines || '(No rows)',
       ].join('\n');
+    } else if (
+      [
+        'latency-breakdown',
+        'scalability',
+        'percentiles',
+        'errors-over-time',
+        'top-bottlenecks',
+        'network-payload',
+      ].includes(savedChartType)
+    ) {
+      const apps = Array.isArray(data.apps) ? data.apps : [];
+      const compactSummaries = apps.map((a) => {
+        const { points, baselines, ...rest } = a;
+        const baseSnap = Array.isArray(baselines)
+          ? baselines.map(({ points: _bp, ...bRest }) => bRest)
+          : [];
+        const samplePts = Array.isArray(points) ? points.slice(0, 20) : [];
+        return JSON.stringify({ ...rest, baselines: baseSnap, samplePoints: samplePts });
+      });
+      prompt = [
+        `You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a ${savedChartType.replace(/-/g, ' ')} chart in a performance test report.`,
+        'STRICT RULES:',
+        '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
+        '- Use plain natural British English. Bold key numbers, latency components, status codes, and test IDs with **...**.',
+        '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
+        '- Output 1 short opening sentence summarising the primary finding followed by 2 to 3 concise bullet points starting with "- ".',
+        '',
+        `Chart Title: ${chartTitle}`,
+        `Scope: ${scopeLabel} | Chart Type: ${savedChartType}`,
+        '',
+        compactSummaries.join('\n'),
+      ].join('\n');
+    } else if (savedChartType === 'rt-over-time') {
+      const apps = Array.isArray(data.apps) ? data.apps : [];
+      const granularity = data.granularity === 'raw' ? 'Raw Samples (Scatter)' : `Aggregated (${data.bucketSecs || 60}s buckets)`;
+      const appSummaries = apps.map((a) => {
+        const pts = Array.isArray(a.points) ? a.points : [];
+        const validPts = pts.filter((p) => p.p95Ms !== null && p.p95Ms !== undefined);
+        const peakBucket = [...validPts].sort((x, y) => (y.p95Ms || 0) - (x.p95Ms || 0))[0];
+        const baseLines = (a.baselines || []).map((b) => {
+          const dP95 = b.p95Ms > 0 ? (((a.p95Ms - b.p95Ms) / b.p95Ms) * 100).toFixed(1) : 'N/A';
+          return `  - Baseline ${b.label}: ${b.totalSamples.toLocaleString()} tx, P50 ${Math.round(b.p50Ms)} ms, P95 ${Math.round(b.p95Ms)} ms, Max ${Math.round(b.maxMs)} ms (Current vs ${b.label}: ${Number(dP95) > 0 ? '+' : ''}${dP95}%)`;
+        });
+        return [
+          `Application: ${a.appName} | Samples: ${a.totalSamples.toLocaleString()} | Avg: ${Math.round(a.avgMs)} ms | P50: ${Math.round(a.p50Ms)} ms | P90: ${Math.round(a.p90Ms)} ms | P95: ${Math.round(a.p95Ms)} ms | P99: ${Math.round(a.p99Ms)} ms | Max: ${Math.round(a.maxMs)} ms${peakBucket ? ` | Peak P95 bucket: ${Math.round(peakBucket.p95Ms)} ms at ${peakBucket.label}` : ''}`,
+          ...(baseLines.length > 0 ? ['Baseline Comparisons:', ...baseLines] : ['Baseline Comparisons: None (single run)']),
+        ].join('\n');
+      });
+
+      prompt = [
+        'You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a Response Time Over Time chart in a performance test report.',
+        'STRICT RULES:',
+        '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
+        '- Use plain natural British English. Bold key numbers, latencies, timestamps, and test IDs with **...**.',
+        '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
+        '- Output 1 short opening sentence summarising response time stability over the test duration followed by 2 to 3 concise bullet points starting with "- " covering P50 vs P95 spread, peak spikes/outliers, and baseline shift (if baselines exist).',
+        '',
+        `Chart Title: ${chartTitle}`,
+        `Scope: ${scopeLabel} | Mode: ${granularity} | X-Axis: ${data.xMode || 'elapsed'}`,
+        '',
+        appSummaries.join('\n\n'),
+      ].join('\n');
+    } else if (savedChartType === 'throughput') {
+      const apps = Array.isArray(data.apps) ? data.apps : [];
+      const bucketSecs = Number(data.bucketSecs) || 60;
+      const appSummaries = apps.map((a) => {
+        const pts = Array.isArray(a.points) ? a.points : [];
+        const peakPt = [...pts].sort((x, y) => (y.count || 0) - (x.count || 0))[0];
+        const baseLines = (a.baselines || []).map((b) => {
+          const dTps = b.avgTps > 0 ? (((a.avgTps - b.avgTps) / b.avgTps) * 100).toFixed(1) : 'N/A';
+          return `  - Baseline ${b.label}: ${b.totalSamples.toLocaleString()} tx, Avg ${b.avgTps} TPS (${b.avgTpm} TPM), Peak ${b.peakTps} TPS (${b.peakTpm} TPM) (Current vs ${b.label}: ${Number(dTps) > 0 ? '+' : ''}${dTps}%)`;
+        });
+        return [
+          `Application: ${a.appName} | Total: ${a.totalSamples.toLocaleString()} tx | Duration: ${a.durationSecs}s | Avg: ${a.avgTps} TPS (${a.avgTpm} TPM) | Peak: ${a.peakTps} TPS (${a.peakTpm} TPM)${peakPt ? ` at ${peakPt.label} (${peakPt.count.toLocaleString()} tx/${bucketSecs}s)` : ''}`,
+          ...(baseLines.length > 0 ? ['Baseline Comparisons:', ...baseLines] : ['Baseline Comparisons: None (single run)']),
+        ].join('\n');
+      });
+
+      prompt = [
+        'You are a Principal Performance Engineer writing a concise diagnostic observation directly beneath a Throughput Over Time chart in a performance test report.',
+        'STRICT RULES:',
+        '- Use ONLY exact figures provided in the data below. Never invent numbers, percentages, or root causes.',
+        '- Use plain natural British English. Bold key numbers, TPS/TPM figures, and test IDs with **...**.',
+        '- Do NOT include any preamble, reasoning, or headings like "Observations:".',
+        '- Output 1 short opening sentence summarising overall throughput stability followed by 2 to 3 concise bullet points starting with "- " covering peak throughput, sustained rate, and baseline differences (if baselines exist).',
+        '',
+        `Chart Title: ${chartTitle}`,
+        `Scope: ${scopeLabel} | Bucket: ${bucketSecs}s | X-Axis: ${data.xMode || 'elapsed'}`,
+        '',
+        appSummaries.join('\n\n'),
+      ].join('\n');
     } else {
       const apps = Array.isArray(data.apps) ? data.apps : [];
       const appSummaries = apps.map((a) => {
@@ -2949,12 +5001,15 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     'sent_bytes',
     'latency',
     'connect',
+    'download_time',
     'active_vus',
   ]);
   const ALLOWED_TIME_BUCKETS = [5, 10, 15, 30, 60, 300];
   const parsedTimeBucket = Math.round(Number(body.timeBucketSecs));
   const timeBucketSecs = ALLOWED_TIME_BUCKETS.includes(parsedTimeBucket) ? parsedTimeBucket : 60;
   const timeBucketLabel = timeBucketSecs < 60 ? `${timeBucketSecs}s` : `${Math.round(timeBucketSecs / 60)}m`;
+  const parsedBin = Math.round(Number(body.binMs));
+  const binMs = Number.isFinite(parsedBin) ? Math.min(10000, Math.max(10, parsedBin)) : 250;
 
   const DIM_LABELS = {
     run_id: 'Test ID',
@@ -2965,7 +5020,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     success: 'Pass / Fail',
     time_bucket: `Time (${timeBucketLabel})`,
     elapsed_bucket: `Elapsed (${timeBucketLabel})`,
-    rt_bin: 'RT Bin (ms)',
+    rt_bin: `RT Bin (${binMs}ms)`,
   };
   const MEASURE_META = {
     tx_count: { label: 'Transaction Count', unit: 'tx', supportsAgg: false },
@@ -2977,6 +5032,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
     sent_bytes: { label: 'Bytes Sent', unit: 'B', supportsAgg: true },
     latency: { label: 'Latency (TTFB)', unit: 'ms', supportsAgg: true },
     connect: { label: 'Connect Time', unit: 'ms', supportsAgg: true },
+    download_time: { label: 'Download Time', unit: 'ms', supportsAgg: true },
     active_vus: { label: 'Active VUs', unit: 'VUs', supportsAgg: false },
   };
 
@@ -3008,8 +5064,6 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
   const colorField = body.colorField && DIM_IDS.has(String(body.colorField).trim())
     ? String(body.colorField).trim()
     : null;
-  const parsedBin = Math.round(Number(body.binMs));
-  const binMs = Number.isFinite(parsedBin) ? Math.min(10000, Math.max(10, parsedBin)) : 250;
   const parsedTopN = Math.round(Number(body.topN));
   const topN = Number.isFinite(parsedTopN) && parsedTopN > 0 ? Math.min(200, parsedTopN) : 20;
   const sortDir = body.sortDir === 'asc' || body.sortDir === 'label' ? body.sortDir : 'desc';
@@ -3099,6 +5153,10 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
           return colSet.has('Latency') ? wrapCol('COALESCE(Latency, 0)') : '0';
         case 'connect':
           return colSet.has('Connect') ? wrapCol('COALESCE(Connect, 0)') : '0';
+        case 'download_time':
+          return colSet.has('Latency')
+            ? wrapCol('GREATEST(GREATEST(elapsed, 0) - GREATEST(LEAST(COALESCE(Latency, 0), GREATEST(elapsed, 0)), 0), 0)')
+            : '0';
         case 'active_vus':
           return colSet.has('allThreads') ? 'COALESCE(MAX(TRY_CAST(allThreads AS INTEGER)), 0)' : '0';
         default:

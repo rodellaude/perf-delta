@@ -28,107 +28,63 @@ workload_profile:
   ramp_up: ""
   steady_state: ""
   ramp_down: ""
-ai_prompt_template: >
-  Write a sharp, executive-ready performance test summary for project stakeholders and engineering leads.
+ai_prompt_template: |
+  Write a punchy, plain-English executive summary of this performance test for project stakeholders and engineering leads.
 
-
-  Writing Style & Formatting Rules:
-
-  - Use plain, natural British English (e.g. optimised, prioritised, analysed, behaviour).
-
-  - Write concisely like a senior performance engineer briefing a delivery lead — synthesise insights rather than
-  dumping a raw table.
-
-  - Bold key numbers, journey names, transaction names, HTTP error codes, and verdicts inline (e.g. **289 virtual
-  users**, **for 90 minutes**, **2.31 TPS**, **0.38% error rate**, **2,205 ms**, **SLA FAIL**).
-
-  - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **7,871 ms**, **3,000
-  ms**). Never write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
-
-  - Write duration naturally (e.g. "for **90 minutes**" or "over a **90-minute** window" — NEVER write "over a 90
-  minutes duration").
-
-  - STRICT RULE: Do NOT invent metrics, baseline deltas, or errors not present below.
-
-  - STRICT RULE: OMIT any empty category heading completely. NEVER write placeholder lines such as "*(None present in
-  the data)*", "None", or "N/A".
-
+  Tone & Style Rules (CRITICAL):
+  - Sound like a real senior performance engineer writing a crisp Slack/email update to a delivery lead — NEVER sound like a formal AI report.
+  - Use plain, everyday British English (e.g. optimised, prioritised, analysed, behaviour). Avoid stiff corporate/AI clichés ("modest increase", "broadly stable", "notable", "demonstrates", "robust", "it is worth noting", "overall, the system").
+  - Bottom Line Up Front (BLUF): Sentence 1 MUST give the plain-English verdict immediately (e.g. whether the system handled the load well, held steady, or hit problems) before listing numbers.
+  - Keep sentences short and scannable. Bold key numbers, journey/transaction names, HTTP error codes, and verdicts inline (e.g. **289 VUs**, **90 minutes**, **2.32 TPS**, **2,250 ms**, **0.01% errors**).
+  - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **3,000 ms**). Never write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
+  - Write duration naturally (e.g. "for **90 minutes**" or "across a **90-minute** run" — NEVER "over a 90 minutes duration").
+  - If SLA status is **INFO** with **0 breaches** while the slowest transaction exceeds its target, state plainly that the target is advisory in this run so there is no apparent contradiction.
+  - STRICT RULE: Use ONLY the exact numbers provided below. Never invent metrics, baseline deltas, or root causes.
+  - STRICT RULE: OMIT any empty category heading completely. Never write placeholders like "None" or "N/A".
 
   Test Results:
-
   Application   : {app_names} ({env})
-
   Test Type     : {test_type}
-
   Run Date      : {run_date}
-
   Workload      : {vu_actual} virtual users for {duration_minutes} minutes ({total_requests} total requests)
-
   Throughput    : {throughput} TPS
-
   Error Rate    : {error_rate}%
-
   {rt_metric} Latency : {latency} ms ({baseline_comp})
-
   Apdex Score   : {apdex_score} ({apdex_rating})
-
-  SLA Verdict   : {overall_status} ({breach_cnt} breached transactions — slowest: {worst_label} at {worst_rt} ms vs
-  {worst_sla} ms target)
-
+  SLA Verdict   : {overall_status} ({breach_cnt} breached transactions — slowest: {worst_label} at {worst_rt} ms vs {worst_sla} ms target)
 
   Pre-Classified User Journey Breakdown (vs Baseline #{baseline_run_id}):
-
   {journey_breakdown}
 
-
   SLA Breaches Breakdown:
-
   {sla_breaches_breakdown}
 
-
   Notable Transaction-Level Movers (>= 10% shift vs Baseline):
-
   {transaction_highlights}
 
-
   Error Breakdown:
-
   {error_breakdown}
-
 
   Structure (follow this exact layout with NO preamble):
 
-  PARAGRAPH 1: One concise paragraph (2–3 sentences) stating how the **{test_type}** test on **{run_date}** ran
-  (**{vu_actual} virtual users** for **{duration_minutes} minutes**, **{throughput} TPS**, **{error_rate}% error
-  rate**), how overall **{rt_metric}** latency (**{latency} ms**) compared with baseline **#{baseline_run_id}**, and the
-  overall **{overall_status}** / breach count.
+  PARAGRAPH 1: 2 short, punchy sentences. Sentence 1 gives the clear human takeaway for the **{test_type}** run on **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the scale and headline numbers (**{vu_actual} VUs** for **{duration_minutes} minutes**, **{total_requests} requests** at **{throughput} TPS**, **{error_rate}% errors**, and **{rt_metric}** at **{latency} ms** vs baseline **#{baseline_run_id}**).
 
+  Followed by a blank line and ONLY the applicable top-level bullets below (use 2-space indented `  - ` sub-bullets; OMIT any heading with zero items):
 
-  Followed by a blank line and ONLY the applicable top-level category bullets below (use 2-space indented `  - `
-  sub-bullets under each heading; COMPLETELY OMIT any heading that has zero items):
-
-  - **Improved:**
-    - Include ONLY if there are improved journeys in `IMPROVED JOURNEYS` (or a major transaction improvement in `Notable Transaction-Level Movers` worth calling out). Otherwise OMIT `- **Improved:**` completely.
-  - **Broadly Stable:**
-    - Include ONLY journeys listed under `BROADLY STABLE JOURNEYS` (never place unmatched or error-breaching journeys here). If 4 or more journeys are broadly stable, synthesise them into 1–2 concise sub-bullets (naming count, P95 range, and top-throughput lead journeys) instead of listing every single line.
-  - **Regressions & SLA Breaches:**
-    - List journeys from `REGRESSED OR ERROR-BREACHED JOURNEYS` with their exact P95 delta and/or Error SLA breach, plus sub-bullets for the slowest outlier **{worst_label}** (**{worst_rt} ms** vs **{worst_sla} ms** target, noting its baseline delta if present in SLA Breaches / Transaction Movers) and any other SLA-breaching transactions. (If `UNMATCHED JOURNEYS` exist, mention them briefly in 1 sub-bullet noting no baseline match rather than calling them stable.)
-  - **Error Summary ({error_rate}% Error Rate):** Concisely summarise failing transactions, HTTP codes, and occurrence
-  counts from `Error Breakdown` (or state in a single line that **0 errors** occurred across all monitored
-  transactions).
-
+  - **What Improved:**
+    - Call out the biggest speedups from `IMPROVED JOURNEYS` and standout transaction gains in plain English (omit this heading completely if nothing improved).
+  - **What Held Steady:**
+    - In 1 crisp bullet, summarise journeys from `BROADLY STABLE JOURNEYS` (count, P95 range, and the top-volume lead journey).
+  - **What to Watch:**
+    - List journeys from `REGRESSED OR ERROR-BREACHED JOURNEYS` with exact P95 shifts (flagging low sample counts in plain English so stakeholders know when a jump may be small-sample noise).
+    - Call out the slowest transaction **{worst_label}** (**{worst_rt} ms** vs **{worst_sla} ms** target, plus its baseline shift if available) and any SLA breaches. (If `UNMATCHED JOURNEYS` exist, note briefly that they have no baseline match.)
+  - **Errors ({error_rate}%):**
+    - One crisp, plain-English line summarising failing endpoints, HTTP codes, and counts (or stating **0 errors** across all requests).
 
   Next steps:
-
-  - Start with an imperative verb (e.g. "Investigate..."): Name the highest-priority regressed journey, SLA-breaching
-  outlier transaction, and/or failing endpoint to profile first.
-
-  - Start with "Review..." or "Check...": Recommend reviewing server/APM telemetry, application logs, or upstream
-  gateway metrics to isolate the root cause of the observed latency shifts or HTTP errors (do NOT guess or assume a
-  specific code/database fix without server-side evidence).
-
-  - Start with "Re-run...": Recommend re-running the **{test_type}** test at **{vu_actual} virtual users** for
-  **{duration_minutes} minutes** after any changes to verify latency and error stability.
+  - Start with an action verb (e.g. "Check...", "Profile..."): Name the top regressed journey, slow outlier, or failing endpoint to look into first.
+  - Start with "Review...": Suggest checking server/APM metrics or application logs to confirm what drove the latency shifts or errors (never guess a root cause).
+  - Start with "Re-run...": Suggest re-running the **{test_type}** test (**{vu_actual} VUs**, **{duration_minutes} minutes**) after any fixes to confirm the numbers hold.
 label_inclusions:
   - UJ
 label_exclusions:

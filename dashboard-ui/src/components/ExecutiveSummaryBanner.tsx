@@ -309,8 +309,11 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           ? run.errorDetails
               .slice(0, 10)
               .map(
-                (d) =>
-                  `- ${d.endpoint} (${d.scenario}): HTTP ${d.responseCode} — ${d.failureMessage || d.responseMessage} (${d.count} occurrences)`
+                (d) => {
+                  const cleanEp = String(d.endpoint || '').replace(/\s*\(\s*\)\s*$/g, '').trim();
+                  const scenPart = d.scenario ? ` (${d.scenario})` : '';
+                  return `- ${cleanEp}${scenPart}: HTTP ${d.responseCode} — ${d.failureMessage || d.responseMessage} (${d.count} occurrences)`;
+                }
               )
               .join('\n')
           : run.httpErrors.length > 0

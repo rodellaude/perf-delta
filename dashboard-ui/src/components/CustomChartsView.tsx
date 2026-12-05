@@ -19,9 +19,41 @@ import {
   X,
 } from 'lucide-react';
 import { AppHistogramCard } from './DiagnosticChartsView';
+import { AppThroughputCard } from './ThroughputDiagnosticTab';
+import { AppRtOverTimeCard } from './RtOverTimeDiagnosticTab';
+import {
+  AppErrorsOverTimeCard,
+  AppLatencyBreakdownCard,
+  AppNetworkPayloadCard,
+  AppPercentileProfileCard,
+  AppScalabilityCard,
+  AppTopBottlenecksCard,
+} from './AdvancedDiagnosticTabs';
 import { StudioChartCard, StudioQueryResult } from './StudioChartCard';
 import { PerformanceTestRun } from '../types/performance';
-import { AppHistogramData, ChartObservationPayload, DiagnosticHistogramPayload, SavedDiagnosticChart } from '../utils/offlineData';
+import {
+  AppErrorsOverTimeData,
+  AppHistogramData,
+  AppLatencyBreakdownData,
+  AppNetworkPayloadData,
+  AppPercentileProfileData,
+  AppRtOverTimeData,
+  AppScalabilityData,
+  AppThroughputData,
+  AppTopBottlenecksData,
+  ChartObservationPayload,
+  DiagnosticErrorsOverTimePayload,
+  DiagnosticHistogramPayload,
+  DiagnosticLatencyBreakdownPayload,
+  DiagnosticNetworkPayloadPayload,
+  DiagnosticPercentilesPayload,
+  DiagnosticRtOverTimePayload,
+  DiagnosticScalabilityPayload,
+  DiagnosticThroughputPayload,
+  DiagnosticTopBottlenecksPayload,
+  LegendByMode,
+  SavedDiagnosticChart,
+} from '../utils/offlineData';
 
 interface CustomChartsViewProps {
   run: PerformanceTestRun;
@@ -576,6 +608,9 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
                     title={chart.title}
                     scopeBadge={chart.scopeLabel && chart.scopeLabel !== chart.title ? chart.scopeLabel : undefined}
                     axisScale={chart.config?.axisScale || 'shared'}
+                    combineMeasures={Boolean(chart.config?.combineMeasures)}
+                    showSlaLine={Boolean(chart.config?.showSlaLine)}
+                    slaP95Ms={rtSlaEnabled ? run.sla.p95Ms : 0}
                     theme={theme}
                     headerActions={renderAdminActions(true)}
                     footerContent={
@@ -587,6 +622,270 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
                       />
                     }
                   />
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'throughput') {
+              const tpData = chart.data as DiagnosticThroughputPayload | undefined;
+              const tpApps: AppThroughputData[] = tpData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {tpApps.map((appData, idx) => (
+                    <AppThroughputCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      bucketSecs={chart.config?.bucketSecs ?? tpData?.bucketSecs ?? 60}
+                      unitMode={chart.config?.unitMode || 'bucket'}
+                      xMode={chart.config?.xMode ?? tpData?.xMode ?? 'elapsed'}
+                      chartStyle={chart.config?.chartStyle || 'line'}
+                      compareMode={chart.config?.compareMode || 'overlay'}
+                      legendBy={(chart.config?.legendBy ?? tpData?.legendBy ?? 'testId') as LegendByMode}
+                      theme={theme}
+                      customTitle={
+                        tpApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title
+                      }
+                      scopeBadge={
+                        chart.scopeLabel && chart.scopeLabel !== 'All Applications'
+                          ? chart.scopeLabel
+                          : undefined
+                      }
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === tpApps.length - 1 ? (
+                          <ChartObservationPanel
+                            chart={chart}
+                            isAdmin={isAdmin}
+                            offlineMode={offlineMode}
+                            onUpdateObservation={onUpdateObservation}
+                          />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'rt-over-time') {
+              const rtData = chart.data as DiagnosticRtOverTimePayload | undefined;
+              const rtApps: AppRtOverTimeData[] = rtData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {rtApps.map((appData, idx) => (
+                    <AppRtOverTimeCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      granularity={chart.config?.granularity ?? rtData?.granularity ?? 'aggregated'}
+                      bucketSecs={chart.config?.bucketSecs ?? rtData?.bucketSecs ?? 60}
+                      xMode={chart.config?.xMode ?? rtData?.xMode ?? 'elapsed'}
+                      metrics={chart.config?.metrics || ['p95Ms', 'p50Ms']}
+                      aggStyle={chart.config?.chartStyle === 'area' ? 'area' : 'line'}
+                      compareMode={chart.config?.compareMode || 'side-by-side'}
+                      yCapMode={chart.config?.yCapMode || 'none'}
+                      legendBy={chart.config?.legendBy ?? rtData?.legendBy ?? 'testId'}
+                      slaP95Ms={run.sla.p95Ms}
+                      rtSlaEnabled={rtSlaEnabled}
+                      theme={theme}
+                      customTitle={
+                        rtApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title
+                      }
+                      scopeBadge={
+                        chart.scopeLabel && chart.scopeLabel !== 'All Applications'
+                          ? chart.scopeLabel
+                          : undefined
+                      }
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === rtApps.length - 1 ? (
+                          <ChartObservationPanel
+                            chart={chart}
+                            isAdmin={isAdmin}
+                            offlineMode={offlineMode}
+                            onUpdateObservation={onUpdateObservation}
+                          />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'latency-breakdown') {
+              const lbData = chart.data as DiagnosticLatencyBreakdownPayload | undefined;
+              const lbApps: AppLatencyBreakdownData[] = lbData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {lbApps.map((appData, idx) => (
+                    <AppLatencyBreakdownCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      viewMode={chart.config?.viewMode ?? lbData?.viewMode ?? 'over-time'}
+                      bucketSecs={chart.config?.bucketSecs ?? lbData?.bucketSecs ?? 60}
+                      xMode={chart.config?.xMode ?? lbData?.xMode ?? 'elapsed'}
+                      theme={theme}
+                      customTitle={lbApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title}
+                      scopeBadge={chart.scopeLabel && chart.scopeLabel !== 'All Applications' ? chart.scopeLabel : undefined}
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === lbApps.length - 1 ? (
+                          <ChartObservationPanel chart={chart} isAdmin={isAdmin} offlineMode={offlineMode} onUpdateObservation={onUpdateObservation} />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'scalability') {
+              const scData = chart.data as DiagnosticScalabilityPayload | undefined;
+              const scApps: AppScalabilityData[] = scData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {scApps.map((appData, idx) => (
+                    <AppScalabilityCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      xAxisMode={chart.config?.xAxisMode ?? scData?.xAxisMode ?? 'vus'}
+                      bucketSecs={chart.config?.bucketSecs ?? scData?.bucketSecs ?? 60}
+                      slaP95Ms={run.sla.p95Ms}
+                      rtSlaEnabled={rtSlaEnabled}
+                      theme={theme}
+                      customTitle={scApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title}
+                      scopeBadge={chart.scopeLabel && chart.scopeLabel !== 'All Applications' ? chart.scopeLabel : undefined}
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === scApps.length - 1 ? (
+                          <ChartObservationPanel chart={chart} isAdmin={isAdmin} offlineMode={offlineMode} onUpdateObservation={onUpdateObservation} />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'percentiles') {
+              const pcData = chart.data as DiagnosticPercentilesPayload | undefined;
+              const pcApps: AppPercentileProfileData[] = pcData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {pcApps.map((appData, idx) => (
+                    <AppPercentileProfileCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      scaleMode={chart.config?.scaleMode || 'linear'}
+                      compareMode={chart.config?.compareMode || 'overlay'}
+                      slaP95Ms={run.sla.p95Ms}
+                      rtSlaEnabled={rtSlaEnabled}
+                      theme={theme}
+                      customTitle={pcApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title}
+                      scopeBadge={chart.scopeLabel && chart.scopeLabel !== 'All Applications' ? chart.scopeLabel : undefined}
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === pcApps.length - 1 ? (
+                          <ChartObservationPanel chart={chart} isAdmin={isAdmin} offlineMode={offlineMode} onUpdateObservation={onUpdateObservation} />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'errors-over-time') {
+              const erData = chart.data as DiagnosticErrorsOverTimePayload | undefined;
+              const erApps: AppErrorsOverTimeData[] = erData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {erApps.map((appData, idx) => (
+                    <AppErrorsOverTimeCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      bucketSecs={chart.config?.bucketSecs ?? erData?.bucketSecs ?? 60}
+                      xMode={chart.config?.xMode ?? erData?.xMode ?? 'elapsed'}
+                      theme={theme}
+                      customTitle={erApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title}
+                      scopeBadge={chart.scopeLabel && chart.scopeLabel !== 'All Applications' ? chart.scopeLabel : undefined}
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === erApps.length - 1 ? (
+                          <ChartObservationPanel chart={chart} isAdmin={isAdmin} offlineMode={offlineMode} onUpdateObservation={onUpdateObservation} />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'top-bottlenecks') {
+              const tbData = chart.data as DiagnosticTopBottlenecksPayload | undefined;
+              const tbApps: AppTopBottlenecksData[] = tbData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {tbApps.map((appData, idx) => (
+                    <AppTopBottlenecksCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      rankBy={chart.config?.rankBy ?? tbData?.rankBy ?? 'time-impact'}
+                      theme={theme}
+                      customTitle={tbApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title}
+                      scopeBadge={chart.scopeLabel && chart.scopeLabel !== 'All Applications' ? chart.scopeLabel : undefined}
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === tbApps.length - 1 ? (
+                          <ChartObservationPanel chart={chart} isAdmin={isAdmin} offlineMode={offlineMode} onUpdateObservation={onUpdateObservation} />
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              );
+            }
+
+            if (chart.chartType === 'network-payload') {
+              const npData = chart.data as DiagnosticNetworkPayloadPayload | undefined;
+              const npApps: AppNetworkPayloadData[] = npData?.apps || [];
+              return (
+                <div key={chart.chartId} className="space-y-2">
+                  {renameBar}
+                  {npApps.map((appData, idx) => (
+                    <AppNetworkPayloadCard
+                      key={`${chart.chartId}-${appData.appName}`}
+                      appData={appData}
+                      currentLabel={currentLabel}
+                      bucketSecs={chart.config?.bucketSecs ?? npData?.bucketSecs ?? 60}
+                      xMode={chart.config?.xMode ?? npData?.xMode ?? 'elapsed'}
+                      netUnitMode={chart.config?.netUnitMode || 'kbps'}
+                      netMark={chart.config?.netMark || 'area'}
+                      theme={theme}
+                      customTitle={npApps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title}
+                      scopeBadge={chart.scopeLabel && chart.scopeLabel !== 'All Applications' ? chart.scopeLabel : undefined}
+                      headerActions={idx === 0 ? renderAdminActions(false) : undefined}
+                      footerContent={
+                        idx === npApps.length - 1 ? (
+                          <ChartObservationPanel chart={chart} isAdmin={isAdmin} offlineMode={offlineMode} onUpdateObservation={onUpdateObservation} />
+                        ) : undefined
+                      }
+                    />
+                  ))}
                 </div>
               );
             }
@@ -606,7 +905,7 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
                     rtSlaEnabled={rtSlaEnabled}
                     layoutMode={chart.config?.layoutMode || 'side-by-side'}
                     yMode={chart.config?.yMode || 'count'}
-                    legendBy={chart.config?.legendBy ?? chart.data?.legendBy ?? 'testId'}
+                    legendBy={((chart.config?.legendBy ?? chart.data?.legendBy ?? 'testId') === 'status' ? 'testId' : (chart.config?.legendBy ?? chart.data?.legendBy ?? 'testId')) as LegendByMode}
                     theme={theme}
                     customTitle={
                       apps.length > 1 ? `${chart.title} — ${appData.appName}` : chart.title

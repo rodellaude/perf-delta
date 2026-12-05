@@ -8,6 +8,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Scatter,
   ScatterChart,
@@ -148,6 +149,9 @@ export interface StudioChartCardProps {
   title: string;
   scopeBadge?: string;
   axisScale?: 'shared' | 'independent';
+  combineMeasures?: boolean;
+  showSlaLine?: boolean;
+  slaP95Ms?: number;
   theme: 'dark' | 'light';
   headerActions?: React.ReactNode;
   footerContent?: React.ReactNode;
@@ -158,6 +162,9 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
   title,
   scopeBadge,
   axisScale = 'shared',
+  combineMeasures = false,
+  showSlaLine = false,
+  slaP95Ms = 0,
   theme,
   headerActions,
   footerContent,
@@ -650,16 +657,87 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
     if (bands.length === 0) return null;
     const allBandsSameUnit = bands.length > 1 && bands.every((b) => b.unit === bands[0].unit);
     const globalBandMax = Math.max(...bands.map((b) => b.maxVal || 0), 1);
+    const isCombined = !result.isFacetBands && allBandsSameUnit && combineMeasures;
+    const rtSlaActive = showSlaLine && slaP95Ms > 0;
+
+    const COMBINED_PALETTE = ['#06B6D4', '#F59E0B', '#A855F7', '#10B981', '#EC4899', '#3B82F6', '#F97316', '#14B8A6'];
+    const combinedSeries: StudioSeries[] = [];
+    const effectiveBands: typeof bands = isCombined
+      ? (() => {
+          const basePanels = bands[0].panels || [];
+          const singleSeries = visibleSeries.length <= 1;
+          let colorIdx = 0;
+          for (const b of bands) {
+            for (const s of visibleSeries) {
+              combinedSeries.push({
+                key: `${b.bandKey}__${s.key}`,
+                label: singleSeries ? b.bandLabel : `${s.label} · ${b.bandLabel}`,
+                color: COMBINED_PALETTE[colorIdx % COMBINED_PALETTE.length],
+              });
+              colorIdx += 1;
+            }
+          }
+          const mergedPanels = basePanels.map((bp, pIdx) => {
+            const rowsByX = new Map<string, Record<string, string | number>>();
+            const xOrder: string[] = [];
+            for (const b of bands) {
+              const p = b.panels[pIdx];
+              if (!p) continue;
+              for (const r of p.rows) {
+                const xKey = String(r.x ?? '');
+                if (!rowsByX.has(xKey)) {
+                  rowsByX.set(xKey, { x: xKey });
+                  xOrder.push(xKey);
+                }
+                const target = rowsByX.get(xKey)!;
+                for (const s of visibleSeries) {
+                  if (r[s.key] !== undefined) {
+                    target[`${b.bandKey}__${s.key}`] = r[s.key];
+                  }
+                }
+              }
+            }
+            return {
+              panelKey: bp.panelKey,
+              rows: xOrder.map((xk) => rowsByX.get(xk)!),
+            };
+          });
+          return [
+            {
+              bandKey: 'combined',
+              bandLabel: bands.map((b) => b.bandLabel).join(' + '),
+              unit: bands[0].unit,
+              maxVal: globalBandMax,
+              panels: mergedPanels,
+            },
+          ];
+        })()
+      : bands;
 
     return (
       <div className="space-y-3">
-        {bands.map((band, bandIdx) => {
+        {isCombined && combinedSeries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 rounded border border-[#1F2937]/80 bg-[#0B0F19]/40 px-3 py-1.5 text-[10.5px] text-[#D1D5DB]">
+            <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              Combined Measures:
+            </span>
+            {combinedSeries.map((cs) => (
+              <span key={cs.key} className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: cs.color }} />
+                <span>{cs.label}</span>
+              </span>
+            ))}
+          </div>
+        )}
+        {effectiveBands.map((band, bandIdx) => {
           const shareAcrossBands = axisScale === 'shared' && (result.isFacetBands || allBandsSameUnit);
           const bandCeil = shareAcrossBands
             ? Math.max(1, Math.ceil(globalBandMax * 1.12))
             : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
           const multiPanel = band.panels.length > 1;
-          const showXTitle = Boolean(result.xAxisLabel) && bandIdx === bands.length - 1;
+          const showXTitle = Boolean(result.xAxisLabel) && bandIdx === effectiveBands.length - 1;
+          const activeBandSeries = isCombined ? combinedSeries : visibleSeries;
+          const showSlaRef = rtSlaActive && band.unit === 'ms';
 
           return (
             <div
@@ -765,10 +843,28 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                       formatter={(val: number, name: string) => [fmtBarVal(Number(val), band.unit), name]}
                     />
                   );
-                  const nonEmptyPanelSeries = visibleSeries.filter((s) =>
+                  const nonEmptyPanelSeries = activeBandSeries.filter((s) =>
                     panel.rows.some((r) => Number(r[s.key] || 0) !== 0)
                   );
-                  const panelSeries = nonEmptyPanelSeries.length > 0 ? nonEmptyPanelSeries : visibleSeries;
+                  const panelSeries = nonEmptyPanelSeries.length > 0 ? nonEmptyPanelSeries : activeBandSeries;
+                  const slaRefEl = showSlaRef ? (
+                    <ReferenceLine
+                      y={slaP95Ms}
+                      stroke="#EF4444"
+                      strokeDasharray="5 3"
+                      strokeWidth={1.4}
+                      label={
+                        pIdx === band.panels.length - 1
+                          ? {
+                              value: `SLA (${slaP95Ms.toLocaleString()}ms)`,
+                              position: 'insideTopRight',
+                              fill: '#EF4444',
+                              fontSize: 9.5,
+                            }
+                          : undefined
+                      }
+                    />
+                  ) : null;
 
                   return (
                     <div
@@ -795,6 +891,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                               {commonX}
                               {commonY}
                               {commonTooltip}
+                              {slaRefEl}
                               {panelSeries.map((s) => (
                                 <Line
                                   key={s.key}
@@ -814,6 +911,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                               {commonX}
                               {commonY}
                               {commonTooltip}
+                              {slaRefEl}
                               {panelSeries.map((s) => (
                                 <Area
                                   key={s.key}
@@ -834,6 +932,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                               {commonX}
                               {commonY}
                               {commonTooltip}
+                              {slaRefEl}
                               {panelSeries.map((s) => (
                                 <Bar
                                   key={s.key}

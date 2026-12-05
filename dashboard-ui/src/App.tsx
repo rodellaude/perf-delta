@@ -28,6 +28,7 @@ import { KpiSummaryRow } from './components/KpiSummaryRow';
 import { TelemetryChartsRow } from './components/TelemetryChartsRow';
 import { EndpointAndErrorsSection } from './components/EndpointAndErrorsSection';
 import { LoginModal } from './components/LoginModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { computeFallbackApdex } from './utils/executiveSummary';
 import {
   ChartObservationPayload,
@@ -319,6 +320,16 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<DashboardTab>(
     isOffline ? 'overview' : initialUrlRef.current.tab
   );
+  const [visitedDiagnostics, setVisitedDiagnostics] = useState<boolean>(
+    !isOffline && initialUrlRef.current.tab === 'diagnostics'
+  );
+  const [visitedChartStudio, setVisitedChartStudio] = useState<boolean>(
+    !isOffline && initialUrlRef.current.tab === 'chart-studio'
+  );
+  useEffect(() => {
+    if (activeTab === 'diagnostics') setVisitedDiagnostics(true);
+    if (activeTab === 'chart-studio') setVisitedChartStudio(true);
+  }, [activeTab]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('perf-delta-sidebar-collapsed') === 'true';
@@ -1248,6 +1259,7 @@ export const App: React.FC = () => {
           )}
 
           {/* LAZY SECONDARY & ADMIN TABS */}
+          <ErrorBoundary resetKey={`${activeTab}|${rawSelectedRun.id}`}>
           <Suspense
             fallback={
               <div className="flex items-center justify-center gap-2 rounded-lg border border-[#1F2937] bg-[#111827] py-16 text-xs text-[#9CA3AF]">
@@ -1298,41 +1310,45 @@ export const App: React.FC = () => {
               />
             )}
 
-            {/* TAB 6c: DIAGNOSTIC CHARTS (Admin-only Chart Builder workbench) */}
-            {activeTab === 'diagnostics' && isAdmin && !isOffline && (
-              <DiagnosticChartsView
-                run={rawSelectedRun}
-                baselineRuns={rawBaselineRuns}
-                theme={theme}
-                savedChartCount={customCharts.length}
-                onChartSaved={(chart, nextShow) => {
-                  setCustomCharts((prev) => [...prev, chart]);
-                  setShowCustomChartsInReport(nextShow);
-                }}
-                onOpenCustomCharts={() => setActiveTab('custom-charts')}
-              />
+            {/* TAB 6c: DIAGNOSTIC CHARTS (Admin-only Chart Builder workbench — stays mounted once visited) */}
+            {(visitedDiagnostics || activeTab === 'diagnostics') && isAdmin && !isOffline && (
+              <div className={activeTab === 'diagnostics' ? '' : 'hidden'}>
+                <DiagnosticChartsView
+                  run={rawSelectedRun}
+                  baselineRuns={rawBaselineRuns}
+                  theme={theme}
+                  savedChartCount={customCharts.length}
+                  onChartSaved={(chart, nextShow) => {
+                    setCustomCharts((prev) => [...prev, chart]);
+                    setShowCustomChartsInReport(nextShow);
+                  }}
+                  onOpenCustomCharts={() => setActiveTab('custom-charts')}
+                />
+              </div>
             )}
 
-            {/* TAB 6d: CHART STUDIO (Admin Tableau-style Chart Workbench) */}
-            {activeTab === 'chart-studio' && isAdmin && !isOffline && (
-              <ChartStudioView
-                vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
-                currentRun={rawSelectedRun}
-                baselineRuns={rawBaselineRuns}
-                theme={theme}
-                editingChart={editingStudioChart}
-                onChartSaved={(chart, nextShow) => {
-                  setCustomCharts((prev) => [...prev, chart]);
-                  setShowCustomChartsInReport(nextShow);
-                }}
-                onChartUpdated={(updated) => {
-                  setCustomCharts((prev) =>
-                    prev.map((c) => (c.chartId === updated.chartId ? updated : c))
-                  );
-                }}
-                onCancelEdit={() => setEditingStudioChart(null)}
-                onOpenCustomCharts={() => setActiveTab('custom-charts')}
-              />
+            {/* TAB 6d: CHART STUDIO (Admin Tableau-style Chart Workbench — stays mounted once visited) */}
+            {(visitedChartStudio || activeTab === 'chart-studio') && isAdmin && !isOffline && (
+              <div className={activeTab === 'chart-studio' ? '' : 'hidden'}>
+                <ChartStudioView
+                  vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
+                  currentRun={rawSelectedRun}
+                  baselineRuns={rawBaselineRuns}
+                  theme={theme}
+                  editingChart={editingStudioChart}
+                  onChartSaved={(chart, nextShow) => {
+                    setCustomCharts((prev) => [...prev, chart]);
+                    setShowCustomChartsInReport(nextShow);
+                  }}
+                  onChartUpdated={(updated) => {
+                    setCustomCharts((prev) =>
+                      prev.map((c) => (c.chartId === updated.chartId ? updated : c))
+                    );
+                  }}
+                  onCancelEdit={() => setEditingStudioChart(null)}
+                  onOpenCustomCharts={() => setActiveTab('custom-charts')}
+                />
+              </div>
             )}
 
             {/* TAB 6: GLOSSARY */}
@@ -1370,6 +1386,7 @@ export const App: React.FC = () => {
               />
             )}
           </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 

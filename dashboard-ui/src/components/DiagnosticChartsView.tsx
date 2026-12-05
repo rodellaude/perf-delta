@@ -1,16 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   BarChart2,
   Camera,
   Check,
   Columns2,
+  Flame,
+  Gauge,
   Layers,
   Loader2,
+  Network,
   PlusCircle,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
+  TrendingUp,
 } from 'lucide-react';
 import {
   Bar,
@@ -26,6 +33,9 @@ import {
 } from 'recharts';
 import { GlobalFilterBar } from './GlobalFilterBar';
 import { EMPTY_MULTI_FILTER, MultiFilterState } from './MultiSelectFilter';
+import { ThroughputDiagnosticTab } from './ThroughputDiagnosticTab';
+import { RtOverTimeDiagnosticTab } from './RtOverTimeDiagnosticTab';
+import { AdvancedDiagnosticTab } from './AdvancedDiagnosticTabs';
 import { PerformanceTestRun } from '../types/performance';
 import { copyChartContainerAsPng } from '../utils/chartExport';
 import {
@@ -147,7 +157,11 @@ const SingleHistogramPanel: React.FC<{
   const isLight = theme === 'light';
   const gridStroke = isLight ? '#E2E8F0' : '#1F2937';
   const tickFill = isLight ? '#475569' : '#9CA3AF';
-  const angleLabels = bins.length > 8;
+  const maxLabelLen = useMemo(
+    () => bins.reduce((m, b) => Math.max(m, String(b.label || '').length), 4),
+    [bins]
+  );
+  const xAxisHeight = Math.min(110, Math.max(58, Math.ceil(maxLabelLen * 5.6) + 24));
   const p95BinLabel = findBinLabelForMs(bins, p95Ms);
   const slaBinLabel = rtSlaEnabled && slaP95Ms > 0 ? findBinLabelForMs(bins, slaP95Ms) : null;
   const isStacked = legendSeries.length > 0;
@@ -183,7 +197,7 @@ const SingleHistogramPanel: React.FC<{
       }`}
     >
       {/* Fixed 2-line compact panel header for pixel-perfect row alignment */}
-      <div className={`mb-1.5 space-y-0.5 ${showYAxis ? 'pl-[52px]' : 'pl-1'}`}>
+      <div className={`mb-1.5 space-y-0.5 ${showYAxis ? 'pl-[52px]' : 'pl-4'}`}>
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: color }} />
@@ -216,34 +230,56 @@ const SingleHistogramPanel: React.FC<{
       </div>
 
       {/* Synchronized Recharts Histogram */}
-      <div className="h-[270px] w-full">
+      <div className="h-[290px] w-full">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
             data={chartData}
             margin={{
               top: 18,
               right: 8,
-              left: showYAxis ? 4 : 2,
-              bottom: angleLabels ? 36 : 18,
+              left: showYAxis ? 4 : 16,
+              bottom: 8,
             }}
             barCategoryGap="8%"
           >
             <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
             <XAxis
               dataKey="label"
-              tick={{ fill: tickFill, fontSize: 9, fontFamily: 'JetBrains Mono, monospace' }}
-              angle={angleLabels ? -32 : 0}
-              textAnchor={angleLabels ? 'end' : 'middle'}
-              interval={bins.length > 16 ? Math.floor(bins.length / 8) : 0}
-              height={angleLabels ? 50 : 28}
+              interval={bins.length > 20 ? Math.floor(bins.length / 10) : 0}
+              height={xAxisHeight}
               axisLine={{ stroke: gridStroke }}
               tickLine={false}
+              tick={(props: { x?: number; y?: number; payload?: { value?: string | number } }) => {
+                const x = Number(props.x ?? 0);
+                const y = Number(props.y ?? 0);
+                const full = String(props.payload?.value ?? '');
+                const display = full.length > 18 ? `${full.slice(0, 16)}…` : full;
+                return (
+                  <g transform={`translate(${x},${y})`}>
+                    <title>{full}</title>
+                    <text
+                      x={0}
+                      y={0}
+                      dx={-6}
+                      dy={3}
+                      textAnchor="end"
+                      fill={tickFill}
+                      fontSize={9}
+                      fontFamily="JetBrains Mono, monospace"
+                      transform="rotate(-90)"
+                    >
+                      {display}
+                    </text>
+                  </g>
+                );
+              }}
               label={{
                 value: 'Response Time (ms)',
                 position: 'insideBottom',
-                offset: angleLabels ? -28 : -10,
+                offset: -2,
                 fill: tickFill,
                 fontSize: 9.5,
+                fontWeight: 600,
               }}
             />
             <YAxis
@@ -467,7 +503,11 @@ export const AppHistogramCard: React.FC<{
   const p95BinLabel = findBinLabelForMs(appData.bins, appData.p95Ms);
   const slaBinLabel =
     rtSlaEnabled && slaP95Ms > 0 ? findBinLabelForMs(appData.bins, slaP95Ms) : null;
-  const angleLabels = appData.bins.length > 12;
+  const maxLabelLen = useMemo(
+    () => appData.bins.reduce((m, b) => Math.max(m, String(b.label || '').length), 4),
+    [appData.bins]
+  );
+  const xAxisHeight = Math.min(115, Math.max(60, Math.ceil(maxLabelLen * 5.8) + 24));
 
   const mergedData = useMemo(() => {
     return appData.bins.map((curBin, idx) => {
@@ -726,29 +766,51 @@ export const AppHistogramCard: React.FC<{
             })}
           </div>
         ) : !hasBaselines && isStackedLegend ? (
-          <div className="h-[320px] w-full">
+          <div className="h-[340px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={singleRunStackedData}
-                margin={{ top: 14, right: 20, left: 6, bottom: angleLabels ? 36 : 18 }}
+                margin={{ top: 14, right: 20, left: 6, bottom: 8 }}
                 barCategoryGap="8%"
               >
                 <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="label"
-                  tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
-                  angle={angleLabels ? -28 : 0}
-                  textAnchor={angleLabels ? 'end' : 'middle'}
-                  interval={appData.bins.length > 30 ? Math.floor(appData.bins.length / 20) : 0}
-                  height={angleLabels ? 52 : 30}
+                  interval={appData.bins.length > 36 ? Math.floor(appData.bins.length / 22) : 0}
+                  height={xAxisHeight}
                   axisLine={{ stroke: gridStroke }}
                   tickLine={false}
+                  tick={(props: { x?: number; y?: number; payload?: { value?: string | number } }) => {
+                    const x = Number(props.x ?? 0);
+                    const y = Number(props.y ?? 0);
+                    const full = String(props.payload?.value ?? '');
+                    const display = full.length > 18 ? `${full.slice(0, 16)}…` : full;
+                    return (
+                      <g transform={`translate(${x},${y})`}>
+                        <title>{full}</title>
+                        <text
+                          x={0}
+                          y={0}
+                          dx={-6}
+                          dy={3}
+                          textAnchor="end"
+                          fill={tickFill}
+                          fontSize={9.5}
+                          fontFamily="JetBrains Mono, monospace"
+                          transform="rotate(-90)"
+                        >
+                          {display}
+                        </text>
+                      </g>
+                    );
+                  }}
                   label={{
                     value: 'Response Time (ms)',
                     position: 'insideBottom',
-                    offset: angleLabels ? -26 : -10,
+                    offset: -2,
                     fill: tickFill,
-                    fontSize: 10.5,
+                    fontSize: 10,
+                    fontWeight: 600,
                   }}
                 />
                 <YAxis
@@ -863,34 +925,52 @@ export const AppHistogramCard: React.FC<{
             </ResponsiveContainer>
           </div>
         ) : (
-          <div className="h-[320px] w-full">
+          <div className="h-[340px] w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
                 data={mergedData}
-                margin={{ top: 14, right: 20, left: 6, bottom: angleLabels ? 36 : 18 }}
+                margin={{ top: 14, right: 20, left: 6, bottom: 8 }}
                 barCategoryGap={hasBaselines ? '12%' : '8%'}
                 barGap={2}
               >
                 <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="label"
-                  tick={{
-                    fill: tickFill,
-                    fontSize: 10,
-                    fontFamily: 'JetBrains Mono, monospace',
-                  }}
-                  angle={angleLabels ? -28 : 0}
-                  textAnchor={angleLabels ? 'end' : 'middle'}
-                  interval={appData.bins.length > 30 ? Math.floor(appData.bins.length / 20) : 0}
-                  height={angleLabels ? 52 : 30}
+                  interval={appData.bins.length > 36 ? Math.floor(appData.bins.length / 22) : 0}
+                  height={xAxisHeight}
                   axisLine={{ stroke: gridStroke }}
                   tickLine={false}
+                  tick={(props: { x?: number; y?: number; payload?: { value?: string | number } }) => {
+                    const x = Number(props.x ?? 0);
+                    const y = Number(props.y ?? 0);
+                    const full = String(props.payload?.value ?? '');
+                    const display = full.length > 18 ? `${full.slice(0, 16)}…` : full;
+                    return (
+                      <g transform={`translate(${x},${y})`}>
+                        <title>{full}</title>
+                        <text
+                          x={0}
+                          y={0}
+                          dx={-6}
+                          dy={3}
+                          textAnchor="end"
+                          fill={tickFill}
+                          fontSize={9.5}
+                          fontFamily="JetBrains Mono, monospace"
+                          transform="rotate(-90)"
+                        >
+                          {display}
+                        </text>
+                      </g>
+                    );
+                  }}
                   label={{
                     value: 'Response Time (ms)',
                     position: 'insideBottom',
-                    offset: angleLabels ? -26 : -10,
+                    offset: -2,
                     fill: tickFill,
-                    fontSize: 10.5,
+                    fontSize: 10,
+                    fontWeight: 600,
                   }}
                 />
                 <YAxis
@@ -1139,6 +1219,17 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
   onChartSaved,
   onOpenCustomCharts,
 }) => {
+  const [activeTab, setActiveTab] = useState<
+    | 'histogram'
+    | 'throughput'
+    | 'rt-over-time'
+    | 'latency-breakdown'
+    | 'scalability'
+    | 'percentiles'
+    | 'errors-over-time'
+    | 'top-bottlenecks'
+    | 'network-payload'
+  >('histogram');
   const [localAppFilter, setLocalAppFilter] = useState<MultiFilterState>(EMPTY_MULTI_FILTER);
   const [localScenarioFilter, setLocalScenarioFilter] = useState<MultiFilterState>(EMPTY_MULTI_FILTER);
   const [localEndpointFilter, setLocalEndpointFilter] = useState<MultiFilterState>(EMPTY_MULTI_FILTER);
@@ -1383,14 +1474,37 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
         />
       </div>
 
-      {/* Header & Controls Card */}
+      {/* Header & Diagnostic Tab Switcher */}
       <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <BarChart2 className="h-4 w-4 text-[#06B6D4]" />
+              {activeTab === 'throughput' ? (
+                <Activity className="h-4 w-4 text-[#06B6D4]" />
+              ) : activeTab === 'rt-over-time' ? (
+                <TrendingUp className="h-4 w-4 text-[#06B6D4]" />
+              ) : (
+                <BarChart2 className="h-4 w-4 text-[#06B6D4]" />
+              )}
               <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
-                Diagnostic Charts — Chart Builder (Response Time Histogram)
+                Diagnostic Charts —{' '}
+                {activeTab === 'throughput'
+                  ? 'Throughput'
+                  : activeTab === 'rt-over-time'
+                  ? 'Response Time Over Time'
+                  : activeTab === 'latency-breakdown'
+                  ? 'Latency Breakdown'
+                  : activeTab === 'scalability'
+                  ? 'Scalability (Knee of the Curve)'
+                  : activeTab === 'percentiles'
+                  ? 'Percentile Profile (P10–P99.9)'
+                  : activeTab === 'errors-over-time'
+                  ? 'Errors & HTTP Status Over Time'
+                  : activeTab === 'top-bottlenecks'
+                  ? 'Top Bottlenecks (Pareto)'
+                  : activeTab === 'network-payload'
+                  ? 'Network & Payload Over Time'
+                  : 'Response Time Histogram'}
               </h2>
               <span className="inline-flex items-center gap-1 rounded border border-[#10B981]/35 bg-[#10B981]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#34D399]">
                 <ShieldCheck className="h-3 w-3" />
@@ -1398,7 +1512,7 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
-              Customize local filters, bin width, and side-by-side baselines, then add the chart to{' '}
+              Ready-to-use diagnostic charts with independent local scope filters and multi-baseline comparison. Pin any chart to{' '}
               <strong className="text-[#D1D5DB]">Custom Charts</strong> to include it in your report.
             </p>
           </div>
@@ -1413,8 +1527,122 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
           </button>
         </div>
 
-        {/* Bin Size, Outlier Cap, Layout, Y-Axis & App Controls */}
-        <div className="flex flex-wrap items-center gap-3 border-t border-[#1F2937]/80 pt-3 text-xs">
+        {/* Diagnostic Chart Tabs */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-[#1F2937]/80 pt-2.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('histogram')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'histogram'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <BarChart2 className="h-3.5 w-3.5" />
+            <span>Response Time Histogram</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('throughput')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'throughput'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            <span>Throughput</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('rt-over-time')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'rt-over-time'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <TrendingUp className="h-3.5 w-3.5" />
+            <span>Response Time Over Time</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('latency-breakdown')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'latency-breakdown'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>Latency Breakdown</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('scalability')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'scalability'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <Gauge className="h-3.5 w-3.5" />
+            <span>Scalability (Knee)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('percentiles')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'percentiles'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Percentile Profile</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('errors-over-time')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'errors-over-time'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            <span>Errors & HTTP Status</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('top-bottlenecks')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'top-bottlenecks'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            <span>Top Bottlenecks</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('network-payload')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              activeTab === 'network-payload'
+                ? 'border-[#06B6D4]/60 bg-[#06B6D4]/15 text-[#22D3EE]'
+                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+            }`}
+          >
+            <Network className="h-3.5 w-3.5" />
+            <span>Network & Payload</span>
+          </button>
+        </div>
+
+        {activeTab === 'histogram' && (
+          <>
+            {/* Bin Size, Outlier Cap, Layout, Y-Axis & App Controls */}
+            <div className="flex flex-wrap items-center gap-3 border-t border-[#1F2937]/80 pt-3 text-xs">
           {/* Bin Size Presets + Custom ms */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
@@ -1634,10 +1862,51 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
             </span>
           )}
         </div>
+          </>
+        )}
       </div>
 
-      {/* Loading / Error / Empty / Histogram Cards */}
-      {loading ? (
+      {activeTab === 'throughput' ? (
+        <ThroughputDiagnosticTab
+          run={run}
+          baselineRuns={baselineRuns}
+          theme={theme}
+          localAppFilter={localAppFilter}
+          localScenarioFilter={localScenarioFilter}
+          localEndpointFilter={localEndpointFilter}
+          localScopeLabel={localScopeLabel}
+          onChartSaved={onChartSaved}
+        />
+      ) : activeTab === 'rt-over-time' ? (
+        <RtOverTimeDiagnosticTab
+          run={run}
+          baselineRuns={baselineRuns}
+          theme={theme}
+          localAppFilter={localAppFilter}
+          localScenarioFilter={localScenarioFilter}
+          localEndpointFilter={localEndpointFilter}
+          localScopeLabel={localScopeLabel}
+          onChartSaved={onChartSaved}
+        />
+      ) : activeTab === 'latency-breakdown' ||
+        activeTab === 'scalability' ||
+        activeTab === 'percentiles' ||
+        activeTab === 'errors-over-time' ||
+        activeTab === 'top-bottlenecks' ||
+        activeTab === 'network-payload' ? (
+        <AdvancedDiagnosticTab
+          key={activeTab}
+          kind={activeTab}
+          run={run}
+          baselineRuns={baselineRuns}
+          theme={theme}
+          localAppFilter={localAppFilter}
+          localScenarioFilter={localScenarioFilter}
+          localEndpointFilter={localEndpointFilter}
+          localScopeLabel={localScopeLabel}
+          onChartSaved={onChartSaved}
+        />
+      ) : loading ? (
         <div className="flex items-center justify-center gap-2 rounded-lg border border-[#1F2937] bg-[#111827] py-16 text-xs text-[#9CA3AF]">
           <Loader2 className="h-4 w-4 animate-spin text-[#06B6D4]" />
           Computing aligned {binMs} ms response-time histogram from DuckDB...
