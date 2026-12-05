@@ -7,7 +7,7 @@
  * instant pre-ingestion filename & duplicate Build ID validation, `replaceExisting`, and
  * optional label prefix filtering.
  */
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -74,15 +74,15 @@ interface RegisterSuccessResult {
 
 function parseCsvFilenameClient(name: string): { parsed: ParsedCsvMeta | null; error: string | null } {
   const base = name.split(/[/\\]/).pop() || name;
-  if (!/\.csv$/i.test(base)) {
-    return { parsed: null, error: 'Not a .csv file' };
+  if (!/\.(csv|jtl|tsv|log)$/i.test(base)) {
+    return { parsed: null, error: 'Unsupported file (expected .csv, .jtl, .tsv, or .log)' };
   }
-  const stem = base.replace(/\.csv$/i, '');
+  const stem = base.replace(/\.(csv|jtl|tsv|log)$/i, '');
   const parts = stem.split('_');
   if (parts.length < 4) {
     return {
       parsed: null,
-      error: 'Expected <Project>_<TestType>_<AppName>_<BuildId>_<Timestamp>.csv',
+      error: 'Non-standard filename — fill Manual Run Metadata below',
     };
   }
   const project_name = parts[0].trim();
@@ -90,7 +90,7 @@ function parseCsvFilenameClient(name: string): { parsed: ParsedCsvMeta | null; e
   const app_name = parts[2].trim();
   const run_id = parts[3].trim();
   if (!project_name || !test_name || !app_name || !run_id) {
-    return { parsed: null, error: 'Empty metadata segment in filename' };
+    return { parsed: null, error: 'Empty metadata segment — fill Manual Run Metadata below' };
   }
   return {
     parsed: { basename: base, project_name, test_name, app_name, run_id },
@@ -106,8 +106,17 @@ function fmtBytes(bytes: number): string {
 }
 
 function extractRawBuildId(id: string): string {
-  return id.replace(/^vault-[a-z]+-/i, '').trim();
+  return id.replace(/^vault-[a-z0-9_]+-/i, '').trim();
 }
+
+const FALLBACK_TOOL_OPTIONS = [
+  { id: 'jmeter', name: 'Apache JMeter' },
+  { id: 'neoload', name: 'Tricentis NeoLoad' },
+  { id: 'k6', name: 'Grafana k6' },
+  { id: 'loadrunner', name: 'OpenText LoadRunner' },
+  { id: 'gatling', name: 'Gatling' },
+  { id: 'locust', name: 'Locust' },
+];
 
 export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
   vaultRuns,
@@ -116,7 +125,9 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [toolType, setToolType] = useState<'jmeter' | 'neoload'>('jmeter');
+  const [toolOptions, setToolOptions] = useState<{ id: string; name: string }[]>(FALLBACK_TOOL_OPTIONS);
+  const [defaultWorkspaceTool, setDefaultWorkspaceTool] = useState<string>('jmeter');
+  const [toolType, setToolType] = useState<string>('jmeter');
   const [sourceMode, setSourceMode] = useState<'upload' | 'path'>('upload');
   const [dragActive, setDragActive] = useState(false);
 
@@ -125,12 +136,41 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
   const [inspectingPath, setInspectingPath] = useState(false);
   const [pathPreview, setPathPreview] = useState<InspectPathResponse | null>(null);
 
+  const [manualProject, setManualProject] = useState('');
+  const [manualTest, setManualTest] = useState('');
+  const [manualApp, setManualApp] = useState('');
+  const [manualRunId, setManualRunId] = useState('');
+
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [labelFilterParam, setLabelFilterParam] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitResult, setSubmitResult] = useState<RegisterSuccessResult | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/settings')
+      .then((r) => r.json())
+      .then((d) => {
+        if (cancelled || !d?.ok) return;
+        const src = d.settings?.sources;
+        if (src?.profiles && Array.isArray(src.profiles) && src.profiles.length > 0) {
+          setToolOptions(src.profiles.map((p: { id: string; name: string }) => ({ id: p.id, name: p.name })));
+        }
+        if (src?.defaultToolType) {
+          setDefaultWorkspaceTool(String(src.defaultToolType));
+          setToolType(String(src.defaultToolType));
+        }
+        if (d.settings?.general?.project) {
+          setManualProject((cur) => cur || String(d.settings.general.project));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const existingBuildIds = useMemo(() => {
     const set = new Set<string>();
@@ -159,8 +199,18 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
   } : null;
 
   const invalidFilesCount = activePreview ? activePreview.files.filter((f) => Boolean(f.error)).length : 0;
-  const hasMixedBuildIds = Boolean(activePreview && activePreview.uniqueRunIds.length > 1);
-  const isDuplicateBlocked = Boolean(activePreview?.existingRunInVault && !replaceExisting);
+  const unsupportedExtCount = activePreview
+    ? activePreview.files.filter((f) => !/\.(csv|jtl|tsv|log)$/i.test(f.name)).length
+    : 0;
+  const manualMetaComplete = Boolean(
+    manualProject.trim() && manualTest.trim() && manualApp.trim() && manualRunId.trim()
+  );
+  const needsManualMeta = invalidFilesCount > 0 && unsupportedExtCount === 0;
+  const effectiveRunId = manualRunId.trim() || activePreview?.uniqueRunIds?.[0] || '';
+  const hasMixedBuildIds = Boolean(!manualRunId.trim() && activePreview && activePreview.uniqueRunIds.length > 1);
+  const isDuplicateBlocked = Boolean(
+    effectiveRunId && existingBuildIds.has(effectiveRunId) && !replaceExisting
+  );
   const totalSizeBytes = activePreview
     ? activePreview.files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0)
     : 0;
@@ -171,12 +221,16 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
     if (submitting) return false;
     if (sourceMode === 'upload') {
       if (selectedFiles.length === 0) return false;
-      if (invalidFilesCount > 0 || hasMixedBuildIds || isDuplicateBlocked) return false;
+      if (unsupportedExtCount > 0) return false;
+      if (needsManualMeta && !manualMetaComplete) return false;
+      if (hasMixedBuildIds || isDuplicateBlocked) return false;
       return true;
     }
     if (!serverPath.trim()) return false;
     if (pathPreview?.ok) {
-      if (invalidFilesCount > 0 || hasMixedBuildIds || isDuplicateBlocked) return false;
+      if (unsupportedExtCount > 0) return false;
+      if (needsManualMeta && !manualMetaComplete) return false;
+      if (hasMixedBuildIds || isDuplicateBlocked) return false;
     }
     return true;
   })();
@@ -232,6 +286,10 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
         if (labelFilterParam.trim()) {
           fd.append('labelFilterParam', labelFilterParam.trim());
         }
+        if (manualProject.trim()) fd.append('projectName', manualProject.trim());
+        if (manualTest.trim()) fd.append('testName', manualTest.trim());
+        if (manualApp.trim()) fd.append('appName', manualApp.trim());
+        if (manualRunId.trim()) fd.append('runId', manualRunId.trim());
         for (const f of selectedFiles) {
           fd.append('files', f, f.name);
         }
@@ -245,6 +303,10 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
             toolType,
             replaceExisting,
             labelFilterParam: labelFilterParam.trim(),
+            projectName: manualProject.trim() || undefined,
+            testName: manualTest.trim() || undefined,
+            appName: manualApp.trim() || undefined,
+            runId: manualRunId.trim() || undefined,
           }),
         });
       }
@@ -293,7 +355,8 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
           <div>
             <h2 className="text-sm font-semibold text-[#F9FAFB]">Register Performance Test Run</h2>
             <p className="text-[11px] text-[#9CA3AF]">
-              Stream JMeter or NeoLoad CSV results directly into <span className="metric-num text-[#22D3EE]">Performance_Vault.db</span> with native DuckDB ingestion.
+              Stream JMeter, NeoLoad, k6, LoadRunner, Gatling, Locust, or custom CSV results directly into{' '}
+              <span className="metric-num text-[#22D3EE]">Performance_Vault.db</span> with native DuckDB ingestion.
             </p>
           </div>
         </div>
@@ -311,24 +374,21 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-                  1. Load Test Tool
+                  1. Load Test Tool / Source Profile
                 </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['jmeter', 'neoload'] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setToolType(t)}
-                      className={`rounded-md border px-3 py-2 text-xs font-medium transition-colors ${
-                        toolType === t
-                          ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#22D3EE]'
-                          : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
-                      }`}
-                    >
-                      {t === 'jmeter' ? 'JMeter (Default)' : 'NeoLoad'}
-                    </button>
+                <select
+                  value={toolType}
+                  onChange={(e) => setToolType(e.target.value)}
+                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-2 text-xs font-medium text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                >
+                  <option value="auto">Auto-Detect from File Headers</option>
+                  {toolOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name}
+                      {opt.id === defaultWorkspaceTool ? ' (Workspace Default)' : ''}
+                    </option>
                   ))}
-                </div>
+                </select>
               </div>
 
               <div className="space-y-1.5">
@@ -396,7 +456,7 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".csv,text/csv"
+                    accept=".csv,.jtl,.tsv,.log,text/csv"
                     multiple
                     className="hidden"
                     onChange={(e) => {
@@ -408,12 +468,51 @@ export const RegisterRunView: React.FC<RegisterRunViewProps> = ({
                   />
                   <UploadCloud className="mx-auto mb-2 h-7 w-7 text-[#06B6D4]" />
                   <p className="text-xs font-medium text-[#F9FAFB]">
-                    Drag &amp; drop one or more <span className="text-[#22D3EE]">.csv</span> files here, or click to browse
+                    Drag &amp; drop <span className="text-[#22D3EE]">.csv / .jtl / .tsv / .log</span> files here, or click to browse
                   </p>
                   <p className="mt-1 text-[11px] text-[#9CA3AF]">
-                    Up to 30 CSV files (500 MB each) sharing the same Build ID for multi-app runs
+                    Auto-fills metadata from 5-segment filenames, or lets you enter Project / Test / App / Build ID manually
                   </p>
                 </div>
+
+                {/* Manual Run Metadata Fallback (auto-shown for non-5-segment filenames) */}
+                {(needsManualMeta || manualRunId || manualTest) && (
+                  <div className="rounded-md border border-[#06B6D4]/35 bg-[#06B6D4]/5 p-3 space-y-2">
+                    <div className="text-[11px] font-semibold text-[#22D3EE]">
+                      Manual Run Metadata {needsManualMeta ? '(Required for non-standard filename)' : '(Optional Override)'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <input
+                        type="text"
+                        value={manualProject}
+                        onChange={(e) => setManualProject(e.target.value)}
+                        placeholder="Project (e.g. ECAN)"
+                        className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1.5 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={manualTest}
+                        onChange={(e) => setManualTest(e.target.value)}
+                        placeholder="Test Type (e.g. PeakLoad)"
+                        className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1.5 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={manualApp}
+                        onChange={(e) => setManualApp(e.target.value)}
+                        placeholder="App Name (e.g. Checkout-API)"
+                        className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1.5 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={manualRunId}
+                        onChange={(e) => setManualRunId(e.target.value)}
+                        placeholder="Build ID (e.g. 10010)"
+                        className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1.5 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2">

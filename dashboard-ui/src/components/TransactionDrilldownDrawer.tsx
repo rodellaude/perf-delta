@@ -39,7 +39,7 @@ const BASELINE_COLORS = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
 
 function shortRunCode(r: PerformanceTestRun): string {
   const m = r.name.match(/#([^\s]+)$/);
-  return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
+  return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z0-9_]+-/i, '')}`;
 }
 
 export const TransactionDrilldownDrawer: React.FC<TransactionDrilldownDrawerProps> = ({

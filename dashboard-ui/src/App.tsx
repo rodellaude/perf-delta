@@ -726,7 +726,7 @@ export const App: React.FC = () => {
     () =>
       baselineRuns.map((b) => {
         const m = b.name.match(/#([^\s]+)$/);
-        const label = m ? `#${m[1]}` : `#${b.id.replace(/^vault-[a-z]+-/i, '')}`;
+        const label = m ? `#${m[1]}` : `#${b.id.replace(/^vault-[a-z0-9_]+-/i, '')}`;
         return { id: b.id, label, data: b.timeSeries };
       }),
     [baselineRuns]

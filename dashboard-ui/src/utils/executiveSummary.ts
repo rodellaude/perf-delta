@@ -139,7 +139,7 @@ export function synthesizeExecutiveSummary(
   const testTitle = run.name.replace(/^\[Vault\]\s*/i, '').replace(/\s*#[^\s]+$/, '').trim() || run.name;
   const runDate = run.startedAt ? run.startedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
   const rtMetric = (run.sla.rtMetric || 'p95').toUpperCase();
-  const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z]+-/i, '') : null;
+  const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z0-9_]+-/i, '') : null;
 
   const breachSummaryPhrase = (() => {
     const parts: string[] = [];
@@ -162,7 +162,7 @@ export function synthesizeExecutiveSummary(
     const allBases = [baselineRun, ...extraBaselines.filter((b) => b.id !== baselineRun.id && b.summary.p95ResponseTimeMs > 0)];
     if (allBases.length > 1) {
       const comps = allBases.map((b) => {
-        const bId = b.id.replace(/^vault-[a-z]+-/i, '');
+        const bId = b.id.replace(/^vault-[a-z0-9_]+-/i, '');
         const pct = ((run.summary.p95ResponseTimeMs - b.summary.p95ResponseTimeMs) / b.summary.p95ResponseTimeMs) * 100;
         const sign = pct > 0 ? '+' : '';
         return `**${sign}${pct.toFixed(1)}%** vs **#${bId}** (**${fmtExecMs(b.summary.p95ResponseTimeMs)} ms**)`;

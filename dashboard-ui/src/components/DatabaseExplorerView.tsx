@@ -48,7 +48,7 @@ interface DatabaseExplorerViewProps {
 }
 
 function stripVaultPrefix(id: string): string {
-  return id.replace(/^vault-[a-z]+-/i, '');
+  return id.replace(/^vault-[a-z0-9_]+-/i, '');
 }
 
 export const DatabaseExplorerView: React.FC<DatabaseExplorerViewProps> = ({

@@ -9,26 +9,36 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
+import {
+  inspectSampleFile,
+  mergeToolProfiles,
+  sanitizeProfileId,
+} from './toolProfiles.js';
 
 const HARDCODED_PARALLEL_EXCL = " AND LOWER(TRIM(CAST(label AS VARCHAR))) NOT LIKE '%bzm - parallel controller%'";
 
-export function parseCsvFilename(filePathOrName) {
+export function tryParseCsvFilename(filePathOrName) {
   const base = path.basename(filePathOrName);
-  const stem = base.replace(/\.csv$/i, '');
+  const stem = base.replace(/\.(csv|jtl|tsv|log)$/i, '');
   const parts = stem.split('_');
-  if (parts.length < 4) {
-    throw new Error(
-      `Invalid CSV filename '${base}'. Expected: <ProjectName>_<TestType>_<AppName>_<BuildId>_<Timestamp>.csv (e.g. ECAN_PeakLoad_ECan-UAT_10008_20261126.csv)`
-    );
-  }
+  if (parts.length < 4) return null;
   const project_name = parts[0].trim();
   const test_name = parts[1].trim();
   const app_name = parts[2].trim();
   const run_id = parts[3].trim();
-  if (!project_name || !test_name || !app_name || !run_id) {
-    throw new Error(`Invalid CSV filename '${base}': empty metadata segment.`);
-  }
+  if (!project_name || !test_name || !app_name || !run_id) return null;
   return { basename: base, project_name, test_name, app_name, run_id };
+}
+
+export function parseCsvFilename(filePathOrName) {
+  const parsed = tryParseCsvFilename(filePathOrName);
+  if (!parsed) {
+    const base = path.basename(filePathOrName);
+    throw new Error(
+      `Invalid filename '${base}'. Expected: <ProjectName>_<TestType>_<AppName>_<BuildId>_<Timestamp>.csv (or provide manual Run Metadata).`
+    );
+  }
+  return parsed;
 }
 
 function sqlStr(val) {
@@ -84,52 +94,63 @@ export async function registerCsvFiles({
   config = {},
   labelFilterParam = '',
   replaceExisting = false,
+  metadataOverride = null,
 }) {
   const started = Date.now();
   const labelPrefix = String(labelFilterParam || '').trim();
   if (!Array.isArray(files) || files.length === 0) {
-    throw new Error('No CSV files provided for registration.');
+    throw new Error('No result files provided for registration.');
   }
 
-  // 1. Parse & validate all filenames
+  const profiles = mergeToolProfiles(config);
+  const overrideProject = String(metadataOverride?.projectName || '').trim();
+  const overrideTest = String(metadataOverride?.testName || '').trim();
+  const overrideApp = String(metadataOverride?.appName || '').trim();
+  const overrideRunId = String(metadataOverride?.runId || '').trim();
+
+  // 1. Parse filenames (auto-filling from 5-segment convention, falling back to manual metadataOverride)
   const parsedFiles = files.map((f) => {
-    const meta = parseCsvFilename(f.originalName || f.filePath);
-    return { ...meta, filePath: f.filePath };
+    const base = path.basename(f.originalName || f.filePath);
+    const parsed = tryParseCsvFilename(base);
+    const project_name = overrideProject || parsed?.project_name || String(config?.params?.project || '').trim();
+    const test_name = overrideTest || parsed?.test_name || '';
+    const app_name = overrideApp || parsed?.app_name || base.replace(/\.(csv|jtl|tsv|log)$/i, '');
+    const run_id = overrideRunId || parsed?.run_id || '';
+    if (!run_id || !test_name || !project_name) {
+      throw new Error(
+        `Filename '${base}' does not match <Project>_<TestType>_<AppName>_<BuildId>.csv — please provide Project, Test Type, App Name, and Build ID.`
+      );
+    }
+    return { basename: base, project_name, test_name, app_name, run_id, filePath: f.filePath };
   });
 
   const uniqueRunIds = [...new Set(parsedFiles.map((p) => p.run_id))];
   if (uniqueRunIds.length > 1) {
     throw new Error(
-      `CSV files have different BuildIds (${uniqueRunIds.join(', ')}). All CSVs in one registration must share the same BuildId.`
+      `Files have different BuildIds (${uniqueRunIds.join(', ')}). All files in one registration must share the same BuildId.`
     );
   }
 
   const runId = uniqueRunIds[0];
   const cfgProject = String(config?.params?.project || '').trim();
-  const projectName = cfgProject || parsedFiles[0].project_name;
-  const testName = parsedFiles[0].test_name;
+  const projectName = overrideProject || cfgProject || parsedFiles[0].project_name;
+  const testName = overrideTest || parsedFiles[0].test_name;
   const uniqueApps = [...new Set(parsedFiles.map((p) => p.app_name))];
 
-  const toolKey = config?.tool_mappings?.[toolType] ? toolType : 'jmeter';
-  const mapping = config?.tool_mappings?.[toolKey] || {
-    timestamp: 'timeStamp',
-    elapsed: 'elapsed',
-    label: 'label',
-    responseCode: 'responseCode',
-    responseMessage: 'responseMessage',
-    threadName: 'threadName',
-    dataType: 'dataType',
-    success: 'success',
-    failureMessage: 'failureMessage',
-    bytes: 'bytes',
-    sentBytes: 'sentBytes',
-    grpThreads: 'grpThreads',
-    allThreads: 'allThreads',
-    URL: 'URL',
-    Latency: 'Latency',
-    IdleTime: 'IdleTime',
-    Connect: 'Connect',
-  };
+  // Resolve tool profile (supports 'auto' detection from first file)
+  let resolvedToolId = sanitizeProfileId(toolType || config?.tool_type || 'jmeter');
+  if (!resolvedToolId || resolvedToolId === 'auto') {
+    const detected = inspectSampleFile(parsedFiles[0].filePath, profiles);
+    resolvedToolId = detected.detectedProfileId || 'jmeter';
+  }
+  const profile = profiles[resolvedToolId] || profiles.jmeter;
+  const mapping = profile.mapping || {};
+  const parserMode = profile.parserMode || 'wide-csv';
+  const latencyScale = profile.latencyUnit === 's' ? 1000.0 : 1.0;
+  const delimClause =
+    profile.delimiter && profile.delimiter !== 'auto'
+      ? `, delim=${sqlStr(profile.delimiter)}`
+      : '';
 
   const dbDir = path.dirname(dbPath);
   if (!fs.existsSync(dbDir)) {
@@ -215,11 +236,164 @@ export async function registerCsvFiles({
     const seqRows = await queryAll(conn, `SELECT COALESCE(MAX(sequence_num), 0) AS max_seq FROM performance_history`);
     const sequenceNum = (seqRows.length > 0 ? toNum(seqRows[0].max_seq, 0) : 0) + 1;
 
-    // 5. Ingest each CSV natively via DuckDB read_csv_auto
+    // 5. Ingest each file natively via DuckDB (wide-csv | k6-csv | gatling-log)
     let filteredSamples = 0;
     for (const pf of parsedFiles) {
       const normalizedPath = pf.filePath.replace(/\\/g, '/');
-      const csvReadExpr = `read_csv_auto(${sqlStr(normalizedPath)}, header=true, all_varchar=true, ignore_errors=true, null_padding=true)`;
+
+      // --- PARSER MODE A: Gatling simulation.log (headerless TSV) ---
+      if (parserMode === 'gatling-log') {
+        const inspect = inspectSampleFile(pf.filePath, profiles);
+        if (inspect.detectedProfileId === 'gatling' && inspect.detectedDelimiter === '\t') {
+          const tsvExpr = `read_csv_auto(${sqlStr(normalizedPath)}, delim='\\t', header=false, all_varchar=true, ignore_errors=true, null_padding=true)`;
+          const labelFilterSql = labelPrefix
+            ? ` AND starts_with(CAST(column2 AS VARCHAR), ${sqlStr(labelPrefix)})`
+            : '';
+          const matchRows = await queryAll(
+            conn,
+            `SELECT COUNT(*) AS cnt FROM ${tsvExpr} WHERE UPPER(TRIM(COALESCE(column0, ''))) = 'REQUEST'${labelFilterSql}`
+          );
+          const matchCnt = matchRows.length > 0 ? toNum(matchRows[0].cnt, 0) : 0;
+          filteredSamples += matchCnt;
+          if (matchCnt === 0) continue;
+
+          await conn.run(`
+            INSERT INTO performance_history
+            SELECT
+              ${sequenceNum}::DOUBLE AS sequence_num,
+              ${sqlStr(runId)} AS run_id,
+              ${sqlStr(projectName)} AS project_name,
+              ${sqlStr(testName)} AS test_name,
+              ${sqlStr(pf.app_name)} AS app_name,
+              ${sqlStr(pf.basename)} AS csv_filename,
+              to_timestamp(COALESCE(TRY_CAST(column3 AS DOUBLE), 0.0) / 1000.0) AS timestamp,
+              GREATEST(COALESCE(TRY_CAST(column4 AS DOUBLE), 0.0) - COALESCE(TRY_CAST(column3 AS DOUBLE), 0.0), 0.0) AS elapsed,
+              COALESCE(NULLIF(TRIM(column2), ''), 'Unknown') AS label,
+              CASE WHEN UPPER(TRIM(COALESCE(column5, 'OK'))) = 'OK' THEN 200.0 ELSE 500.0 END AS responseCode,
+              COALESCE(NULLIF(TRIM(column5), ''), 'OK') AS responseMessage,
+              COALESCE(NULLIF(TRIM(column1), ''), 'Gatling') AS threadName,
+              'text' AS dataType,
+              UPPER(TRIM(COALESCE(column5, 'OK'))) = 'OK' AS success,
+              NULLIF(TRIM(column6), '') AS failureMessage,
+              0.0 AS bytes,
+              0.0 AS sentBytes,
+              NULL::DOUBLE AS grpThreads,
+              NULL::DOUBLE AS allThreads,
+              NULL::VARCHAR AS URL,
+              GREATEST(COALESCE(TRY_CAST(column4 AS DOUBLE), 0.0) - COALESCE(TRY_CAST(column3 AS DOUBLE), 0.0), 0.0) AS Latency,
+              0.0 AS IdleTime,
+              0.0 AS Connect,
+              CURRENT_TIMESTAMP AS upload_time,
+              COALESCE(NULLIF(TRIM(column1), ''), 'Gatling') AS thread_group,
+              NULL::INTEGER AS user_index
+            FROM ${tsvExpr}
+            WHERE UPPER(TRIM(COALESCE(column0, ''))) = 'REQUEST'${labelFilterSql}
+          `);
+          continue;
+        }
+      }
+
+      // --- PARSER MODE B: Grafana k6 Long-Format CSV (`metric_name`, `metric_value`) ---
+      if (parserMode === 'k6-csv') {
+        const csvReadExpr = `read_csv_auto(${sqlStr(normalizedPath)}, header=true, all_varchar=true, ignore_errors=true, null_padding=true)`;
+        const descRows = await queryAll(conn, `DESCRIBE SELECT * FROM ${csvReadExpr}`);
+        const headerCols = descRows.map((r) => String(r.column_name));
+        const colOf = buildColumnLookup(headerCols, mapping);
+        const mnCol = colOf('metric_name') || (headerCols.includes('metric_name') ? 'metric_name' : null);
+        const mvCol = colOf('elapsed') || (headerCols.includes('metric_value') ? 'metric_value' : null);
+        const tsCol = colOf('timestamp') || (headerCols.includes('timestamp') ? 'timestamp' : null);
+        if (mnCol && mvCol && tsCol) {
+          const nameCol = colOf('label') || (headerCols.includes('name') ? 'name' : null);
+          const urlCol = colOf('URL') || (headerCols.includes('url') ? 'url' : null);
+          const scenCol = colOf('userPath') || (headerCols.includes('scenario') ? 'scenario' : null);
+          const grpCol = headerCols.includes('group') ? 'group' : null;
+          const statusCol = colOf('responseCode') || (headerCols.includes('status') ? 'status' : null);
+          const expCol = colOf('success') || (headerCols.includes('expected_response') ? 'expected_response' : null);
+          const errCol = colOf('failureMessage') || (headerCols.includes('error') ? 'error' : null);
+
+          const k6LabelExpr = nameCol && urlCol
+            ? `COALESCE(NULLIF(TRIM(${qIdent(nameCol)}), ''), NULLIF(TRIM(${qIdent(urlCol)}), ''), 'Unknown')`
+            : nameCol
+            ? `COALESCE(NULLIF(TRIM(${qIdent(nameCol)}), ''), 'Unknown')`
+            : urlCol
+            ? `COALESCE(NULLIF(TRIM(${qIdent(urlCol)}), ''), 'Unknown')`
+            : "'Unknown'";
+          const k6ScenExpr = scenCol && grpCol
+            ? `COALESCE(NULLIF(TRIM(${qIdent(scenCol)}), ''), NULLIF(TRIM(${qIdent(grpCol)}), ''), 'default')`
+            : scenCol
+            ? `COALESCE(NULLIF(TRIM(${qIdent(scenCol)}), ''), 'default')`
+            : "'default'";
+          const k6SuccExpr = expCol
+            ? `LOWER(TRIM(COALESCE(${qIdent(expCol)}, 'true'))) IN ('true', '1', 'yes', 'ok')`
+            : errCol
+            ? `(NULLIF(TRIM(COALESCE(${qIdent(errCol)}, '')), '') IS NULL)`
+            : 'TRUE';
+          const labelFilterSql = labelPrefix
+            ? ` AND starts_with(CAST(${k6LabelExpr} AS VARCHAR), ${sqlStr(labelPrefix)})`
+            : '';
+
+          const matchRows = await queryAll(
+            conn,
+            `SELECT COUNT(*) AS cnt FROM ${csvReadExpr} WHERE LOWER(TRIM(${qIdent(mnCol)})) = 'http_req_duration'${labelFilterSql}`
+          );
+          const matchCnt = matchRows.length > 0 ? toNum(matchRows[0].cnt, 0) : 0;
+          filteredSamples += matchCnt;
+          if (matchCnt === 0) continue;
+
+          await conn.run(`
+            WITH raw_k6 AS (
+              SELECT * FROM ${csvReadExpr}
+            ),
+            vus_sec AS (
+              SELECT
+                CAST(FLOOR(TRY_CAST(${qIdent(tsCol)} AS DOUBLE)) AS BIGINT) AS ts_sec,
+                MAX(TRY_CAST(${qIdent(mvCol)} AS DOUBLE)) AS vus_val
+              FROM raw_k6
+              WHERE LOWER(TRIM(${qIdent(mnCol)})) = 'vus'
+              GROUP BY 1
+            )
+            INSERT INTO performance_history
+            SELECT
+              ${sequenceNum}::DOUBLE AS sequence_num,
+              ${sqlStr(runId)} AS run_id,
+              ${sqlStr(projectName)} AS project_name,
+              ${sqlStr(testName)} AS test_name,
+              ${sqlStr(pf.app_name)} AS app_name,
+              ${sqlStr(pf.basename)} AS csv_filename,
+              CASE
+                WHEN TRY_CAST(r.${qIdent(tsCol)} AS DOUBLE) > 100000000000
+                  THEN to_timestamp(TRY_CAST(r.${qIdent(tsCol)} AS DOUBLE) / 1000.0)
+                ELSE to_timestamp(COALESCE(TRY_CAST(r.${qIdent(tsCol)} AS DOUBLE), 0.0))
+              END AS timestamp,
+              COALESCE(TRY_CAST(r.${qIdent(mvCol)} AS DOUBLE), 0.0) * ${latencyScale} AS elapsed,
+              ${k6LabelExpr.replace(new RegExp(qIdent(nameCol || '__none__'), 'g'), `r.${qIdent(nameCol || '__none__')}`).replace(new RegExp(qIdent(urlCol || '__none2__'), 'g'), `r.${qIdent(urlCol || '__none2__')}`)} AS label,
+              ${statusCol ? `TRY_CAST(REGEXP_REPLACE(TRIM(COALESCE(r.${qIdent(statusCol)}, '')), '\\.0$', '') AS DOUBLE)` : `CASE WHEN ${k6SuccExpr.replace(new RegExp(qIdent(expCol || '__none3__'), 'g'), `r.${qIdent(expCol || '__none3__')}`)} THEN 200.0 ELSE 500.0 END`} AS responseCode,
+              CASE WHEN ${k6SuccExpr.replace(new RegExp(qIdent(expCol || '__none3__'), 'g'), `r.${qIdent(expCol || '__none3__')}`)} THEN 'OK' ELSE 'KO' END AS responseMessage,
+              ${k6ScenExpr.replace(new RegExp(qIdent(scenCol || '__none4__'), 'g'), `r.${qIdent(scenCol || '__none4__')}`).replace(new RegExp(qIdent(grpCol || '__none5__'), 'g'), `r.${qIdent(grpCol || '__none5__')}`)} AS threadName,
+              'text' AS dataType,
+              ${k6SuccExpr.replace(new RegExp(qIdent(expCol || '__none3__'), 'g'), `r.${qIdent(expCol || '__none3__')}`)} AS success,
+              ${errCol ? `NULLIF(TRIM(r.${qIdent(errCol)}), '')` : 'NULL::VARCHAR'} AS failureMessage,
+              0.0 AS bytes,
+              0.0 AS sentBytes,
+              NULL::DOUBLE AS grpThreads,
+              v.vus_val AS allThreads,
+              ${urlCol ? `NULLIF(TRIM(r.${qIdent(urlCol)}), '')` : 'NULL::VARCHAR'} AS URL,
+              COALESCE(TRY_CAST(r.${qIdent(mvCol)} AS DOUBLE), 0.0) * ${latencyScale} AS Latency,
+              0.0 AS IdleTime,
+              0.0 AS Connect,
+              CURRENT_TIMESTAMP AS upload_time,
+              ${k6ScenExpr.replace(new RegExp(qIdent(scenCol || '__none4__'), 'g'), `r.${qIdent(scenCol || '__none4__')}`).replace(new RegExp(qIdent(grpCol || '__none5__'), 'g'), `r.${qIdent(grpCol || '__none5__')}`)} AS thread_group,
+              NULL::INTEGER AS user_index
+            FROM raw_k6 r
+            LEFT JOIN vus_sec v ON CAST(FLOOR(TRY_CAST(r.${qIdent(tsCol)} AS DOUBLE)) AS BIGINT) = v.ts_sec
+            WHERE LOWER(TRIM(r.${qIdent(mnCol)})) = 'http_req_duration'${labelFilterSql}
+          `);
+          continue;
+        }
+      }
+
+      // --- PARSER MODE C: Standard Wide CSV (JMeter, NeoLoad, LoadRunner, Locust, Custom) ---
+      const csvReadExpr = `read_csv_auto(${sqlStr(normalizedPath)}, header=true, all_varchar=true, ignore_errors=true, null_padding=true${delimClause})`;
       const descRows = await queryAll(conn, `DESCRIBE SELECT * FROM ${csvReadExpr}`);
       const headerCols = descRows.map((r) => String(r.column_name));
       const colOf = buildColumnLookup(headerCols, mapping);
@@ -276,7 +450,9 @@ export async function registerCsvFiles({
         ? `LOWER(TRIM(COALESCE(${qIdent(succCol)}, 'true'))) IN ('true', 'yes', '1', 'pass', 'ok')`
         : 'TRUE';
 
-      const elapsedExpr = elapsedCol ? `COALESCE(TRY_CAST(${qIdent(elapsedCol)} AS DOUBLE), 0.0)` : '0.0';
+      const elapsedExpr = elapsedCol
+        ? `(COALESCE(TRY_CAST(${qIdent(elapsedCol)} AS DOUBLE), 0.0) * ${latencyScale})`
+        : '0.0';
       const labelExpr = labelCol ? `COALESCE(NULLIF(TRIM(${qIdent(labelCol)}), ''), 'Unknown')` : "'Unknown'";
 
       const rcExpr = rcCol
@@ -321,9 +497,9 @@ export async function registerCsvFiles({
           ${grpCol ? `TRY_CAST(${qIdent(grpCol)} AS DOUBLE)` : 'NULL::DOUBLE'} AS grpThreads,
           ${allCol ? `TRY_CAST(${qIdent(allCol)} AS DOUBLE)` : 'NULL::DOUBLE'} AS allThreads,
           ${urlCol ? `NULLIF(TRIM(${qIdent(urlCol)}), '')` : 'NULL::VARCHAR'} AS URL,
-          ${latCol ? `COALESCE(TRY_CAST(${qIdent(latCol)} AS DOUBLE), ${elapsedExpr})` : elapsedExpr} AS Latency,
-          ${idleCol ? `COALESCE(TRY_CAST(${qIdent(idleCol)} AS DOUBLE), 0.0)` : '0.0'} AS IdleTime,
-          ${connCol ? `COALESCE(TRY_CAST(${qIdent(connCol)} AS DOUBLE), 0.0)` : '0.0'} AS Connect,
+          ${latCol ? `(COALESCE(TRY_CAST(${qIdent(latCol)} AS DOUBLE), 0.0) * ${latencyScale})` : elapsedExpr} AS Latency,
+          ${idleCol ? `(COALESCE(TRY_CAST(${qIdent(idleCol)} AS DOUBLE), 0.0) * ${latencyScale})` : '0.0'} AS IdleTime,
+          ${connCol ? `(COALESCE(TRY_CAST(${qIdent(connCol)} AS DOUBLE), 0.0) * ${latencyScale})` : '0.0'} AS Connect,
           CURRENT_TIMESTAMP AS upload_time,
           ${tgExpr} AS thread_group,
           ${userIdxExpr} AS user_index
@@ -495,6 +671,7 @@ export async function registerCsvFiles({
     return {
       ok: true,
       runId,
+      toolType: resolvedToolId,
       sequenceNum,
       projectName,
       testName,

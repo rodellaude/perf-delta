@@ -18,7 +18,7 @@ interface KpiSummaryRowProps {
 function shortBaseCode(run: PerformanceTestRun): string {
   const m = run.name.match(/#([^\s]+)$/);
   if (m) return `#${m[1]}`;
-  return `#${run.id.replace(/^vault-[a-z]+-/i, '')}`;
+  return `#${run.id.replace(/^vault-[a-z0-9_]+-/i, '')}`;
 }
 
 function DeltaPill({

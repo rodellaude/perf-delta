@@ -25,6 +25,12 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import multer from 'multer';
 import { parseCsvFilename, registerCsvFiles } from './ingest.js';
+import {
+  CANONICAL_MAPPING_FIELDS,
+  inspectSampleFile,
+  mergeToolProfiles,
+  sanitizeProfileId,
+} from './toolProfiles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1306,8 +1312,8 @@ const csvUpload = multer({
     },
   }),
   fileFilter: (_req, file, cb) => {
-    if (/\.csv$/i.test(file.originalname)) cb(null, true);
-    else cb(new Error('Only .csv files are supported.'));
+    if (/\.(csv|jtl|tsv|log)$/i.test(file.originalname)) cb(null, true);
+    else cb(new Error('Supported result files: .csv, .jtl, .tsv, .log'));
   },
   limits: { fileSize: 500 * 1024 * 1024, files: 30 },
 });
@@ -1392,6 +1398,33 @@ app.post('/api/runs/inspect-path', requireAdmin, async (req, res) => {
   }
 });
 
+app.post('/api/sources/inspect', requireAdmin, (req, res) => {
+  csvUpload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ ok: false, error: err.message || 'Sample file upload failed.' });
+    }
+    const f = req.file;
+    if (!f) {
+      return res.status(400).json({ ok: false, error: 'Please upload a sample .csv, .jtl, .tsv, or .log file.' });
+    }
+    try {
+      const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
+      const cfg = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
+      const profiles = mergeToolProfiles(cfg);
+      const info = inspectSampleFile(f.path, profiles);
+      return res.json({ ok: true, fileName: f.originalname, ...info });
+    } catch (inspectErr) {
+      return res.status(400).json({ ok: false, error: inspectErr?.message || 'Failed to inspect sample file.' });
+    } finally {
+      try {
+        if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
+      } catch {
+        // ignore temp cleanup
+      }
+    }
+  });
+});
+
 app.post('/api/runs/register', requireAdmin, (req, res) => {
   const isMultipart = /multipart\/form-data/i.test(String(req.headers['content-type'] || ''));
   const handleRegister = async (uploadedFiles) => {
@@ -1400,11 +1433,18 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
       const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
       const config = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
       const { dbPath } = loadConfig();
-      const toolType = String(req.body?.toolType || 'jmeter').trim().toLowerCase() === 'neoload' ? 'neoload' : 'jmeter';
+      const rawTool = String(req.body?.toolType || config.tool_type || 'jmeter').trim().toLowerCase();
+      const toolType = rawTool === 'auto' ? 'auto' : sanitizeProfileId(rawTool) || 'jmeter';
       const replaceExisting =
         req.body?.replaceExisting === true ||
         String(req.body?.replaceExisting || '').trim().toLowerCase() === 'true';
       const labelFilterParam = String(req.body?.labelFilterParam || '').trim();
+      const metadataOverride = {
+        projectName: String(req.body?.projectName || '').trim(),
+        testName: String(req.body?.testName || '').trim(),
+        appName: String(req.body?.appName || '').trim(),
+        runId: String(req.body?.runId || '').trim(),
+      };
 
       let filesToIngest = [];
       if (uploadedFiles && uploadedFiles.length > 0) {
@@ -1419,24 +1459,24 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
         }
         const stat = fs.statSync(target);
         if (stat.isFile()) {
-          if (!/\.csv$/i.test(target)) {
-            return res.status(400).json({ ok: false, error: `File must be a .csv file: ${path.basename(target)}` });
+          if (!/\.(csv|jtl|tsv|log)$/i.test(target)) {
+            return res.status(400).json({ ok: false, error: `Unsupported file type: ${path.basename(target)} (expected .csv, .jtl, .tsv, or .log)` });
           }
           filesToIngest = [{ filePath: target, originalName: path.basename(target) }];
         } else if (stat.isDirectory()) {
-          const csvs = fs.readdirSync(target).filter((n) => /\.csv$/i.test(n)).sort();
+          const csvs = fs.readdirSync(target).filter((n) => /\.(csv|jtl|tsv|log)$/i.test(n)).sort();
           if (csvs.length === 0) {
-            return res.status(400).json({ ok: false, error: `No .csv files found in: ${target}` });
+            return res.status(400).json({ ok: false, error: `No .csv/.jtl/.tsv/.log files found in: ${target}` });
           }
           filesToIngest = csvs.map((name) => ({
             filePath: path.join(target, name),
             originalName: name,
           }));
         } else {
-          return res.status(400).json({ ok: false, error: `Invalid folder or CSV file path: ${target}` });
+          return res.status(400).json({ ok: false, error: `Invalid folder or result file path: ${target}` });
         }
       } else {
-        return res.status(400).json({ ok: false, error: 'Upload at least one .csv file or specify a folder/file path.' });
+        return res.status(400).json({ ok: false, error: 'Upload at least one result file or specify a folder/file path.' });
       }
 
       const result = await registerCsvFiles({
@@ -1446,6 +1486,7 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
         config,
         labelFilterParam,
         replaceExisting,
+        metadataOverride,
       });
       invalidateRunsCache();
       console.log(
@@ -1483,7 +1524,7 @@ app.delete('/api/runs/:runId', requireAdmin, async (req, res) => {
     return res.status(503).json({ ok: false, error: 'DuckDB vault is unavailable.' });
   }
   const fullId = String(req.params.runId || '').trim();
-  const rawRunId = fullId.replace(/^vault-[a-z]+-/i, '').trim();
+  const rawRunId = fullId.replace(/^vault-[a-z0-9_]+-/i, '').trim();
   if (!rawRunId) {
     return res.status(400).json({ ok: false, error: 'Invalid runId.' });
   }
@@ -1569,7 +1610,7 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
   if (!DuckDBInstance || !fs.existsSync(dbPath)) {
     return res.json({ timeSeries: [] });
   }
-  const rawRunId = String(req.params.runId || '').replace(/^vault-(jmeter|neoload)-/i, '');
+  const rawRunId = String(req.params.runId || '').replace(/^vault-[a-z0-9_]+-/i, '');
   const appValues = parseListParam(req.query.apps ?? req.query.app);
   const appMode = req.query.appMode === 'exclude' ? 'exclude' : 'include';
   const scenValues = parseListParam(req.query.scenarios ?? req.query.scenario);
@@ -1665,7 +1706,7 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
   }
 
   const fullCurrentId = String(req.params.runId || '');
-  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const rawRunId = fullCurrentId.replace(/^vault-[a-z0-9_]+-/i, '');
   const parsedBin = Math.round(Number(req.query.binMs));
   const binMs = Number.isFinite(parsedBin) ? Math.min(10000, Math.max(10, parsedBin)) : 250;
   const rawCap = String(req.query.capMode || 'auto').toLowerCase();
@@ -1680,7 +1721,7 @@ app.get('/api/runs/:runId/histogram', requireAdmin, async (req, res) => {
   const seenBaseRaw = new Set([rawRunId]);
   const baselineEntries = [];
   for (const fullId of rawBaselineIds) {
-    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    const cleanRaw = String(fullId).replace(/^vault-[a-z0-9_]+-/i, '');
     if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
     seenBaseRaw.add(cleanRaw);
     baselineEntries.push({
@@ -2079,7 +2120,7 @@ app.get('/api/runs/:runId/throughput', requireAdmin, async (req, res) => {
   }
 
   const fullCurrentId = String(req.params.runId || '');
-  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const rawRunId = fullCurrentId.replace(/^vault-[a-z0-9_]+-/i, '');
   const parsedBucket = Math.round(Number(req.query.bucketSecs));
   const bucketSecs = Number.isFinite(parsedBucket) ? Math.min(3600, Math.max(1, parsedBucket)) : 60;
   const xMode = String(req.query.xMode || 'elapsed').toLowerCase() === 'clock' ? 'clock' : 'elapsed';
@@ -2093,7 +2134,7 @@ app.get('/api/runs/:runId/throughput', requireAdmin, async (req, res) => {
   const seenBaseRaw = new Set([rawRunId]);
   const baselineEntries = [];
   for (const fullId of rawBaselineIds) {
-    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    const cleanRaw = String(fullId).replace(/^vault-[a-z0-9_]+-/i, '');
     if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
     seenBaseRaw.add(cleanRaw);
     baselineEntries.push({
@@ -2452,7 +2493,7 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
   }
 
   const fullCurrentId = String(req.params.runId || '');
-  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const rawRunId = fullCurrentId.replace(/^vault-[a-z0-9_]+-/i, '');
   const granularity = String(req.query.granularity || 'aggregated').toLowerCase() === 'raw' ? 'raw' : 'aggregated';
   const parsedBucket = Math.round(Number(req.query.bucketSecs));
   const bucketSecs = Number.isFinite(parsedBucket) ? Math.min(3600, Math.max(1, parsedBucket)) : 60;
@@ -2469,7 +2510,7 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
   const seenBaseRaw = new Set([rawRunId]);
   const baselineEntries = [];
   for (const fullId of rawBaselineIds) {
-    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    const cleanRaw = String(fullId).replace(/^vault-[a-z0-9_]+-/i, '');
     if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
     seenBaseRaw.add(cleanRaw);
     baselineEntries.push({
@@ -3088,7 +3129,7 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
   }
 
   const fullCurrentId = String(req.params.runId || '');
-  const rawRunId = fullCurrentId.replace(/^vault-(jmeter|neoload)-/i, '');
+  const rawRunId = fullCurrentId.replace(/^vault-[a-z0-9_]+-/i, '');
   const parsedBucket = Math.round(Number(req.query.bucketSecs));
   const bucketSecs = Number.isFinite(parsedBucket) ? Math.min(3600, Math.max(1, parsedBucket)) : 60;
   const xMode = String(req.query.xMode || 'elapsed').toLowerCase() === 'clock' ? 'clock' : 'elapsed';
@@ -3102,7 +3143,7 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
   const seenBaseRaw = new Set([rawRunId]);
   const baselineEntries = [];
   for (const fullId of rawBaselineIds) {
-    const cleanRaw = String(fullId).replace(/^vault-(jmeter|neoload)-/i, '');
+    const cleanRaw = String(fullId).replace(/^vault-[a-z0-9_]+-/i, '');
     if (!cleanRaw || seenBaseRaw.has(cleanRaw)) continue;
     seenBaseRaw.add(cleanRaw);
     baselineEntries.push({ runId: String(fullId), rawId: cleanRaw, label: `#${cleanRaw}` });
@@ -4892,7 +4933,7 @@ app.post('/api/chart-studio/values', requireAdmin, async (req, res) => {
   const body = req.body || {};
   const applyGlobalFilters = body.applyGlobalFilters !== false;
   const rawRunIds = (Array.isArray(body.runIds) ? body.runIds : [])
-    .map((id) => String(id || '').replace(/^vault-(jmeter|neoload)-/i, '').trim())
+    .map((id) => String(id || '').replace(/^vault-[a-z0-9_]+-/i, '').trim())
     .filter(Boolean);
   if (rawRunIds.length === 0) {
     return res.json({
@@ -5070,7 +5111,7 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
   const applyGlobalFilters = body.applyGlobalFilters !== false;
 
   const rawRunIds = (Array.isArray(body.runIds) ? body.runIds : [])
-    .map((id) => String(id || '').replace(/^vault-(jmeter|neoload)-/i, '').trim())
+    .map((id) => String(id || '').replace(/^vault-[a-z0-9_]+-/i, '').trim())
     .filter(Boolean);
 
   if (rawRunIds.length === 0) {
@@ -6388,6 +6429,11 @@ function buildSettingsPayload() {
       labels: Array.isArray(cfg.label_exclusions) ? cfg.label_exclusions.map(String) : [],
       hardcoded: ['bzm - Parallel Controller'],
     },
+    sources: {
+      defaultToolType: sanitizeProfileId(cfg.tool_type || 'jmeter') || 'jmeter',
+      profiles: Object.values(mergeToolProfiles(cfg)),
+      canonicalFields: CANONICAL_MAPPING_FIELDS,
+    },
     sla: {
       showOverallStatus: slaCfg?.show_overall_status !== false,
       responseTime: {
@@ -6483,6 +6529,40 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       }
       if (Array.isArray(body.exclusions.labels)) {
         cfg.label_exclusions = [...new Set(body.exclusions.labels.map((s) => String(s).trim()).filter(Boolean))];
+      }
+    }
+
+    if (body.sources) {
+      const src = body.sources;
+      if (src.defaultToolType && String(src.defaultToolType).trim()) {
+        cfg.tool_type = sanitizeProfileId(src.defaultToolType) || 'jmeter';
+      }
+      if (Array.isArray(src.profiles)) {
+        const nextProfiles = {};
+        const nextMappings = {};
+        for (const p of src.profiles) {
+          const id = sanitizeProfileId(p?.id || p?.name);
+          if (!id) continue;
+          const cleanMap = {};
+          if (p.mapping && typeof p.mapping === 'object') {
+            for (const [k, v] of Object.entries(p.mapping)) {
+              const val = String(v ?? '').trim();
+              if (val) cleanMap[k] = val;
+            }
+          }
+          nextProfiles[id] = {
+            name: String(p.name || id).trim(),
+            parserMode: ['wide-csv', 'k6-csv', 'gatling-log'].includes(p.parserMode) ? p.parserMode : 'wide-csv',
+            latencyUnit: p.latencyUnit === 's' ? 's' : 'ms',
+            delimiter: ['auto', ',', '\t', ';'].includes(p.delimiter) ? p.delimiter : 'auto',
+            fileExtensions: Array.isArray(p.fileExtensions) && p.fileExtensions.length > 0 ? p.fileExtensions.map(String) : ['.csv'],
+            description: String(p.description || '').trim(),
+            mapping: cleanMap,
+          };
+          nextMappings[id] = cleanMap;
+        }
+        cfg.tool_profiles = nextProfiles;
+        cfg.tool_mappings = nextMappings;
       }
     }
 

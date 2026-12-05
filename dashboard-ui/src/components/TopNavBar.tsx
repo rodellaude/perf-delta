@@ -47,7 +47,7 @@ interface TopNavBarProps {
 function shortRunCode(run: PerformanceTestRun): string {
   const m = run.name.match(/#([^\s]+)$/);
   if (m) return `#${m[1]}`;
-  const clean = run.id.replace(/^vault-[a-z]+-/i, '');
+  const clean = run.id.replace(/^vault-[a-z0-9_]+-/i, '');
   return `#${clean}`;
 }
 

@@ -17,6 +17,7 @@ import {
   FolderCog,
   KeyRound,
   Loader2,
+  Plug,
   Plus,
   RotateCcw,
   Save,
@@ -28,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { PerformanceTestRun } from '../types/performance';
+import { DataSourcesSettingsPanel, SourcesSettings } from './DataSourcesSettingsPanel';
 
 interface RtOverride {
   label: string;
@@ -66,6 +68,7 @@ interface SettingsPayload {
     labels: string[];
     hardcoded: string[];
   };
+  sources?: SourcesSettings;
   sla: {
     showOverallStatus: boolean;
     responseTime: {
@@ -89,7 +92,7 @@ interface SettingsViewProps {
   onOpenRegisterView?: () => void;
 }
 
-type SettingsSubTab = 'sla' | 'ai' | 'exclusions' | 'runs' | 'general';
+type SettingsSubTab = 'sla' | 'ai' | 'sources' | 'exclusions' | 'runs' | 'general';
 
 const COMMON_TIMEZONES = [
   'Pacific/Auckland',
@@ -143,7 +146,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Register new run state (Upload CSVs or Server Folder Path)
   const [regMode, setRegMode] = useState<'upload' | 'folder'>('upload');
-  const [regTool, setRegTool] = useState<'jmeter' | 'neoload'>('jmeter');
+  const [regTool, setRegTool] = useState<string>('auto');
   const [regFiles, setRegFiles] = useState<File[]>([]);
   const [regFolder, setRegFolder] = useState('');
   const [registering, setRegistering] = useState(false);
@@ -206,7 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleConfirmDeleteRun = async () => {
     if (!deleteTarget) return;
-    const rawId = deleteTarget.id.replace(/^vault-[a-z]+-/i, '');
+    const rawId = deleteTarget.id.replace(/^vault-[a-z0-9_]+-/i, '');
     if (deleteConfirmText.trim() !== rawId) return;
     setDeletingRun(true);
     setError(null);
@@ -312,6 +315,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           general: draft.general,
           ai: draft.ai,
           exclusions: draft.exclusions,
+          sources: draft.sources,
           sla: draft.sla,
           secrets: {
             geminiApiKey: newGeminiKey.trim() || undefined,
@@ -459,6 +463,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const tabs: { id: SettingsSubTab; label: string; icon: React.ReactNode }[] = [
     { id: 'sla', label: 'SLA Thresholds', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
     { id: 'ai', label: 'AI Executive Summary', icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { id: 'sources', label: 'Data Sources', icon: <Plug className="h-3.5 w-3.5" /> },
     { id: 'exclusions', label: 'Label Filters', icon: <FilterX className="h-3.5 w-3.5" /> },
     { id: 'runs', label: `Manage Runs (${vaultRuns.length})`, icon: <Database className="h-3.5 w-3.5" /> },
     { id: 'general', label: 'General & Paths', icon: <FolderCog className="h-3.5 w-3.5" /> },
@@ -512,6 +517,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
           {savedBanner}
         </div>
+      )}
+
+      {/* TAB: DATA SOURCES */}
+      {subTab === 'sources' && draft.sources && (
+        <DataSourcesSettingsPanel
+          sources={draft.sources}
+          onChange={(next) => setDraft({ ...draft, sources: next })}
+        />
       )}
 
       {/* TAB 1: SLA THRESHOLDS */}
@@ -1404,11 +1417,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <select
                   value={regTool}
-                  onChange={(e) => setRegTool(e.target.value === 'neoload' ? 'neoload' : 'jmeter')}
+                  onChange={(e) => setRegTool(e.target.value)}
                   className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1 text-[11px] text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
                 >
-                  <option value="jmeter">JMeter</option>
-                  <option value="neoload">NeoLoad</option>
+                  <option value="auto">Auto-Detect</option>
+                  {Object.values(draft?.sources?.profiles || {}).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  {(!draft?.sources?.profiles || Object.keys(draft.sources.profiles).length === 0) && (
+                    <>
+                      <option value="jmeter">Apache JMeter</option>
+                      <option value="neoload">Tricentis NeoLoad</option>
+                    </>
+                  )}
                 </select>
               </div>
             </div>
@@ -1431,11 +1454,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span className="truncate">
                     {regFiles.length > 0
                       ? `${regFiles.length} file(s): ${regFiles.map((f) => f.name).join(', ')}`
-                      : 'Click to select one or more .csv result files...'}
+                      : 'Click to select one or more .csv, .jtl, .tsv, or .log result files...'}
                   </span>
                   <input
                     type="file"
-                    accept=".csv"
+                    accept=".csv,.jtl,.tsv,.log"
                     multiple
                     onChange={(e) => setRegFiles(Array.from(e.target.files || []))}
                     className="hidden"
@@ -1491,7 +1514,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </thead>
               <tbody className="divide-y divide-[#1F2937]">
                 {vaultRuns.map((r) => {
-                  const rawId = r.id.replace(/^vault-[a-z]+-/i, '');
+                  const rawId = r.id.replace(/^vault-[a-z0-9_]+-/i, '');
                   return (
                     <tr key={r.id} className="hover:bg-[#1F2937]/40">
                       <td className="metric-num px-3.5 py-2 font-semibold text-[#22D3EE]">#{rawId}</td>
@@ -1545,7 +1568,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Delete Run Confirmation Modal */}
       {deleteTarget && (() => {
-        const rawId = deleteTarget.id.replace(/^vault-[a-z]+-/i, '');
+        const rawId = deleteTarget.id.replace(/^vault-[a-z0-9_]+-/i, '');
         const canConfirm = deleteConfirmText.trim() === rawId;
         return (
           <div

@@ -219,7 +219,7 @@ interface ChartStudioViewProps {
 
 function shortRunCode(r: PerformanceTestRun): string {
   const m = r.name.match(/#([^\s]+)$/);
-  return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
+  return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z0-9_]+-/i, '')}`;
 }
 
 function fmtAxisNum(v: number): string {

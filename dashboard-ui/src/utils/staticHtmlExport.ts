@@ -199,7 +199,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
   const chronoVaultRuns = [...vaultRuns].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   const trendSeriesPoints: TelemetryPoint[] = chronoVaultRuns.map((r) => {
     const m = r.name.match(/#([^\s]+)$/);
-    const lbl = m ? `#${m[1]}` : r.id.replace(/^vault-[a-z]+-/i, '#');
+    const lbl = m ? `#${m[1]}` : r.id.replace(/^vault-[a-z0-9_]+-/i, '#');
     return {
       timestamp: lbl,
       isoTimestamp: r.startedAt,
@@ -277,7 +277,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
   const baseColors = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
   const shortCode = (r: PerformanceTestRun) => {
     const m = r.name.match(/#([^\s]+)$/);
-    return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z]+-/i, '')}`;
+    return m ? `#${m[1]}` : `#${r.id.replace(/^vault-[a-z0-9_]+-/i, '')}`;
   };
 
   const baseEpMaps = effectiveBaselines.map((b) => {
@@ -1426,7 +1426,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
 
 export async function exportStaticHtmlReport(opts: StaticHtmlExportOptions): Promise<string> {
   const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 13);
-  const cleanId = (id: string) => id.replace(/^vault-[a-z]+-/i, '').replace(/[^a-z0-9_-]+/gi, '_');
+  const cleanId = (id: string) => id.replace(/^vault-[a-z0-9_]+-/i, '').replace(/[^a-z0-9_-]+/gi, '_');
   const bases = opts.baselineRuns && opts.baselineRuns.length > 0 ? opts.baselineRuns : opts.baselineRun ? [opts.baselineRun] : [];
   const basePart =
     bases.length > 1

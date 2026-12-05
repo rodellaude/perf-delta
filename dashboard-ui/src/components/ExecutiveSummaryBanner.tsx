@@ -325,7 +325,7 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
 
       const appNames =
         run.apps && run.apps.length > 0 ? run.apps.map((a) => a.appName).join(', ') : run.name;
-      const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z]+-/i, '') : 'N/A';
+      const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z0-9_]+-/i, '') : 'N/A';
       const baseDeltaPct =
         baselineRun && baselineRun.summary.p95ResponseTimeMs > 0
           ? ((run.summary.p95ResponseTimeMs - baselineRun.summary.p95ResponseTimeMs) /
@@ -338,7 +338,7 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
         if (allBases.length > 1) {
           return allBases
             .map((b) => {
-              const bId = b.id.replace(/^vault-[a-z]+-/i, '');
+              const bId = b.id.replace(/^vault-[a-z0-9_]+-/i, '');
               const pct = ((run.summary.p95ResponseTimeMs - b.summary.p95ResponseTimeMs) / b.summary.p95ResponseTimeMs) * 100;
               return `${pct > 0 ? '+' : ''}${pct.toFixed(1)}% vs #${bId} (${fmtExecMs(b.summary.p95ResponseTimeMs)} ms, ${b.summary.avgThroughputRps.toFixed(2)} TPS, ${b.summary.errorRatePct.toFixed(2)}% err)`;
             })
@@ -454,7 +454,7 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
     setSavingManual(true);
     setAiError(null);
     try {
-      const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z]+-/i, '') : 'N/A';
+      const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z0-9_]+-/i, '') : 'N/A';
       const resp = await fetch('/api/ai-summary', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
