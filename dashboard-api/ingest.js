@@ -61,17 +61,18 @@ function toNum(v, fallback = 0) {
 }
 
 function buildColumnLookup(headerCols, mapping) {
+  const cleanKey = (s) => String(s || '').replace(/^\uFEFF/, '').trim().toLowerCase();
   const exact = new Set(headerCols);
-  const lowerMap = new Map(headerCols.map((c) => [c.toLowerCase(), c]));
+  const lowerMap = new Map(headerCols.map((c) => [cleanKey(c), c]));
   return (canonicalField) => {
     const mapped = mapping?.[canonicalField];
     if (mapped && exact.has(mapped)) return mapped;
-    if (mapped && lowerMap.has(String(mapped).toLowerCase())) {
-      return lowerMap.get(String(mapped).toLowerCase());
+    if (mapped && lowerMap.has(cleanKey(mapped))) {
+      return lowerMap.get(cleanKey(mapped));
     }
     if (exact.has(canonicalField)) return canonicalField;
-    if (lowerMap.has(canonicalField.toLowerCase())) {
-      return lowerMap.get(canonicalField.toLowerCase());
+    if (lowerMap.has(cleanKey(canonicalField))) {
+      return lowerMap.get(cleanKey(canonicalField));
     }
     return null;
   };
@@ -133,7 +134,7 @@ export async function registerCsvFiles({
 
   const runId = uniqueRunIds[0];
   const cfgProject = String(config?.params?.project || '').trim();
-  const projectName = overrideProject || cfgProject || parsedFiles[0].project_name;
+  const projectName = overrideProject || parsedFiles[0].project_name || cfgProject;
   const testName = overrideTest || parsedFiles[0].test_name;
   const uniqueApps = [...new Set(parsedFiles.map((p) => p.app_name))];
 
@@ -192,9 +193,11 @@ export async function registerCsvFiles({
         Connect DOUBLE,
         upload_time TIMESTAMP,
         thread_group VARCHAR,
-        user_index INTEGER
+        user_index INTEGER,
+        tool_type VARCHAR
       )
     `);
+    await conn.run(`ALTER TABLE performance_history ADD COLUMN IF NOT EXISTS tool_type VARCHAR`);
 
     // 3. Duplicate Run ID check
     const dupRows = await queryAll(
@@ -258,7 +261,12 @@ export async function registerCsvFiles({
           if (matchCnt === 0) continue;
 
           await conn.run(`
-            INSERT INTO performance_history
+            INSERT INTO performance_history (
+              sequence_num, run_id, project_name, test_name, app_name, csv_filename,
+              timestamp, elapsed, label, responseCode, responseMessage, threadName,
+              dataType, success, failureMessage, bytes, sentBytes, grpThreads, allThreads,
+              URL, Latency, IdleTime, Connect, upload_time, thread_group, user_index, tool_type
+            )
             SELECT
               ${sequenceNum}::DOUBLE AS sequence_num,
               ${sqlStr(runId)} AS run_id,
@@ -285,7 +293,8 @@ export async function registerCsvFiles({
               0.0 AS Connect,
               CURRENT_TIMESTAMP AS upload_time,
               COALESCE(NULLIF(TRIM(column1), ''), 'Gatling') AS thread_group,
-              NULL::INTEGER AS user_index
+              NULL::INTEGER AS user_index,
+              ${sqlStr(resolvedToolId)} AS tool_type
             FROM ${tsvExpr}
             WHERE UPPER(TRIM(COALESCE(column0, ''))) = 'REQUEST'${labelFilterSql}
           `);
@@ -311,25 +320,36 @@ export async function registerCsvFiles({
           const expCol = colOf('success') || (headerCols.includes('expected_response') ? 'expected_response' : null);
           const errCol = colOf('failureMessage') || (headerCols.includes('error') ? 'error' : null);
 
-          const k6LabelExpr = nameCol && urlCol
-            ? `COALESCE(NULLIF(TRIM(${qIdent(nameCol)}), ''), NULLIF(TRIM(${qIdent(urlCol)}), ''), 'Unknown')`
-            : nameCol
-            ? `COALESCE(NULLIF(TRIM(${qIdent(nameCol)}), ''), 'Unknown')`
-            : urlCol
-            ? `COALESCE(NULLIF(TRIM(${qIdent(urlCol)}), ''), 'Unknown')`
-            : "'Unknown'";
-          const k6ScenExpr = scenCol && grpCol
-            ? `COALESCE(NULLIF(TRIM(${qIdent(scenCol)}), ''), NULLIF(TRIM(${qIdent(grpCol)}), ''), 'default')`
-            : scenCol
-            ? `COALESCE(NULLIF(TRIM(${qIdent(scenCol)}), ''), 'default')`
-            : "'default'";
-          const k6SuccExpr = expCol
-            ? `LOWER(TRIM(COALESCE(${qIdent(expCol)}, 'true'))) IN ('true', '1', 'yes', 'ok')`
-            : errCol
-            ? `(NULLIF(TRIM(COALESCE(${qIdent(errCol)}, '')), '') IS NULL)`
-            : 'TRUE';
+          const buildK6LabelExpr = (pfx = '') =>
+            nameCol && urlCol
+              ? `COALESCE(NULLIF(TRIM(${pfx}${qIdent(nameCol)}), ''), NULLIF(TRIM(${pfx}${qIdent(urlCol)}), ''), 'Unknown')`
+              : nameCol
+              ? `COALESCE(NULLIF(TRIM(${pfx}${qIdent(nameCol)}), ''), 'Unknown')`
+              : urlCol
+              ? `COALESCE(NULLIF(TRIM(${pfx}${qIdent(urlCol)}), ''), 'Unknown')`
+              : "'Unknown'";
+          const buildK6ScenExpr = (pfx = '') =>
+            scenCol && grpCol
+              ? `COALESCE(NULLIF(TRIM(${pfx}${qIdent(scenCol)}), ''), NULLIF(TRIM(${pfx}${qIdent(grpCol)}), ''), 'default')`
+              : scenCol
+              ? `COALESCE(NULLIF(TRIM(${pfx}${qIdent(scenCol)}), ''), 'default')`
+              : grpCol
+              ? `COALESCE(NULLIF(TRIM(${pfx}${qIdent(grpCol)}), ''), 'default')`
+              : "'default'";
+          const buildK6SuccExpr = (pfx = '') =>
+            expCol
+              ? `LOWER(TRIM(COALESCE(${pfx}${qIdent(expCol)}, 'true'))) IN ('true', '1', 'yes', 'ok')`
+              : errCol
+              ? `(NULLIF(TRIM(COALESCE(${pfx}${qIdent(errCol)}, '')), '') IS NULL)`
+              : 'TRUE';
+          const k6TsSecExpr = (pfx = '') =>
+            `CAST(FLOOR(CASE WHEN TRY_CAST(${pfx}${qIdent(tsCol)} AS DOUBLE) > 100000000000 THEN TRY_CAST(${pfx}${qIdent(tsCol)} AS DOUBLE) / 1000.0 ELSE TRY_CAST(${pfx}${qIdent(tsCol)} AS DOUBLE) END) AS BIGINT)`;
+
           const labelFilterSql = labelPrefix
-            ? ` AND starts_with(CAST(${k6LabelExpr} AS VARCHAR), ${sqlStr(labelPrefix)})`
+            ? ` AND starts_with(CAST(${buildK6LabelExpr('')} AS VARCHAR), ${sqlStr(labelPrefix)})`
+            : '';
+          const labelFilterSqlR = labelPrefix
+            ? ` AND starts_with(CAST(${buildK6LabelExpr('r.')} AS VARCHAR), ${sqlStr(labelPrefix)})`
             : '';
 
           const matchRows = await queryAll(
@@ -340,19 +360,28 @@ export async function registerCsvFiles({
           filteredSamples += matchCnt;
           if (matchCnt === 0) continue;
 
+          const rLabelExpr = buildK6LabelExpr('r.');
+          const rScenExpr = buildK6ScenExpr('r.');
+          const rSuccExpr = buildK6SuccExpr('r.');
+
           await conn.run(`
             WITH raw_k6 AS (
               SELECT * FROM ${csvReadExpr}
             ),
             vus_sec AS (
               SELECT
-                CAST(FLOOR(TRY_CAST(${qIdent(tsCol)} AS DOUBLE)) AS BIGINT) AS ts_sec,
+                ${k6TsSecExpr('')} AS ts_sec,
                 MAX(TRY_CAST(${qIdent(mvCol)} AS DOUBLE)) AS vus_val
               FROM raw_k6
               WHERE LOWER(TRIM(${qIdent(mnCol)})) = 'vus'
               GROUP BY 1
             )
-            INSERT INTO performance_history
+            INSERT INTO performance_history (
+              sequence_num, run_id, project_name, test_name, app_name, csv_filename,
+              timestamp, elapsed, label, responseCode, responseMessage, threadName,
+              dataType, success, failureMessage, bytes, sentBytes, grpThreads, allThreads,
+              URL, Latency, IdleTime, Connect, upload_time, thread_group, user_index, tool_type
+            )
             SELECT
               ${sequenceNum}::DOUBLE AS sequence_num,
               ${sqlStr(runId)} AS run_id,
@@ -366,12 +395,12 @@ export async function registerCsvFiles({
                 ELSE to_timestamp(COALESCE(TRY_CAST(r.${qIdent(tsCol)} AS DOUBLE), 0.0))
               END AS timestamp,
               COALESCE(TRY_CAST(r.${qIdent(mvCol)} AS DOUBLE), 0.0) * ${latencyScale} AS elapsed,
-              ${k6LabelExpr.replace(new RegExp(qIdent(nameCol || '__none__'), 'g'), `r.${qIdent(nameCol || '__none__')}`).replace(new RegExp(qIdent(urlCol || '__none2__'), 'g'), `r.${qIdent(urlCol || '__none2__')}`)} AS label,
-              ${statusCol ? `TRY_CAST(REGEXP_REPLACE(TRIM(COALESCE(r.${qIdent(statusCol)}, '')), '\\.0$', '') AS DOUBLE)` : `CASE WHEN ${k6SuccExpr.replace(new RegExp(qIdent(expCol || '__none3__'), 'g'), `r.${qIdent(expCol || '__none3__')}`)} THEN 200.0 ELSE 500.0 END`} AS responseCode,
-              CASE WHEN ${k6SuccExpr.replace(new RegExp(qIdent(expCol || '__none3__'), 'g'), `r.${qIdent(expCol || '__none3__')}`)} THEN 'OK' ELSE 'KO' END AS responseMessage,
-              ${k6ScenExpr.replace(new RegExp(qIdent(scenCol || '__none4__'), 'g'), `r.${qIdent(scenCol || '__none4__')}`).replace(new RegExp(qIdent(grpCol || '__none5__'), 'g'), `r.${qIdent(grpCol || '__none5__')}`)} AS threadName,
+              ${rLabelExpr} AS label,
+              ${statusCol ? `TRY_CAST(REGEXP_REPLACE(TRIM(COALESCE(r.${qIdent(statusCol)}, '')), '\\.0$', '') AS DOUBLE)` : `CASE WHEN ${rSuccExpr} THEN 200.0 ELSE 500.0 END`} AS responseCode,
+              CASE WHEN ${rSuccExpr} THEN 'OK' ELSE 'KO' END AS responseMessage,
+              ${rScenExpr} AS threadName,
               'text' AS dataType,
-              ${k6SuccExpr.replace(new RegExp(qIdent(expCol || '__none3__'), 'g'), `r.${qIdent(expCol || '__none3__')}`)} AS success,
+              ${rSuccExpr} AS success,
               ${errCol ? `NULLIF(TRIM(r.${qIdent(errCol)}), '')` : 'NULL::VARCHAR'} AS failureMessage,
               0.0 AS bytes,
               0.0 AS sentBytes,
@@ -382,11 +411,12 @@ export async function registerCsvFiles({
               0.0 AS IdleTime,
               0.0 AS Connect,
               CURRENT_TIMESTAMP AS upload_time,
-              ${k6ScenExpr.replace(new RegExp(qIdent(scenCol || '__none4__'), 'g'), `r.${qIdent(scenCol || '__none4__')}`).replace(new RegExp(qIdent(grpCol || '__none5__'), 'g'), `r.${qIdent(grpCol || '__none5__')}`)} AS thread_group,
-              NULL::INTEGER AS user_index
+              ${rScenExpr} AS thread_group,
+              NULL::INTEGER AS user_index,
+              ${sqlStr(resolvedToolId)} AS tool_type
             FROM raw_k6 r
-            LEFT JOIN vus_sec v ON CAST(FLOOR(TRY_CAST(r.${qIdent(tsCol)} AS DOUBLE)) AS BIGINT) = v.ts_sec
-            WHERE LOWER(TRIM(r.${qIdent(mnCol)})) = 'http_req_duration'${labelFilterSql}
+            LEFT JOIN vus_sec v ON ${k6TsSecExpr('r.')} = v.ts_sec
+            WHERE LOWER(TRIM(r.${qIdent(mnCol)})) = 'http_req_duration'${labelFilterSqlR}
           `);
           continue;
         }
@@ -439,8 +469,12 @@ export async function registerCsvFiles({
               END
             ELSE COALESCE(
               TRY_CAST(${qIdent(tsCol)} AS TIMESTAMP),
+              TRY_STRPTIME(${qIdent(tsCol)}, '%Y-%m-%d %H:%M:%S.%g'),
               TRY_STRPTIME(${qIdent(tsCol)}, '%Y-%m-%d %H:%M:%S'),
+              TRY_STRPTIME(${qIdent(tsCol)}, '%d/%m/%Y %H:%M:%S.%g'),
               TRY_STRPTIME(${qIdent(tsCol)}, '%d/%m/%Y %H:%M:%S'),
+              TRY_STRPTIME(${qIdent(tsCol)}, '%m/%d/%Y %H:%M:%S.%g'),
+              TRY_STRPTIME(${qIdent(tsCol)}, '%m/%d/%Y %H:%M:%S'),
               CURRENT_TIMESTAMP
             )
           END`
@@ -475,7 +509,12 @@ export async function registerCsvFiles({
       const userIdxExpr = `TRY_CAST(REGEXP_EXTRACT(${tnExpr}, '(\\d+)$', 1) AS INTEGER)`;
 
       await conn.run(`
-        INSERT INTO performance_history
+        INSERT INTO performance_history (
+          sequence_num, run_id, project_name, test_name, app_name, csv_filename,
+          timestamp, elapsed, label, responseCode, responseMessage, threadName,
+          dataType, success, failureMessage, bytes, sentBytes, grpThreads, allThreads,
+          URL, Latency, IdleTime, Connect, upload_time, thread_group, user_index, tool_type
+        )
         SELECT
           ${sequenceNum}::DOUBLE AS sequence_num,
           ${sqlStr(runId)} AS run_id,
@@ -502,7 +541,8 @@ export async function registerCsvFiles({
           ${connCol ? `(COALESCE(TRY_CAST(${qIdent(connCol)} AS DOUBLE), 0.0) * ${latencyScale})` : '0.0'} AS Connect,
           CURRENT_TIMESTAMP AS upload_time,
           ${tgExpr} AS thread_group,
-          ${userIdxExpr} AS user_index
+          ${userIdxExpr} AS user_index,
+          ${sqlStr(resolvedToolId)} AS tool_type
         FROM ${csvReadExpr}${labelFilterSql}
       `);
     }
@@ -533,11 +573,16 @@ export async function registerCsvFiles({
       run_id VARCHAR, sequence_num INTEGER, project_name VARCHAR, test_name VARCHAR,
       start_time TIMESTAMP, end_time TIMESTAMP, duration_secs DOUBLE, bucket_secs INTEGER,
       peak_vus INTEGER, total_samples BIGINT, passed_samples BIGINT, failed_samples BIGINT,
-      avg_rt DOUBLE, p90_rt DOUBLE, p95_rt DOUBLE, p99_rt DOUBLE
+      avg_rt DOUBLE, p90_rt DOUBLE, p95_rt DOUBLE, p99_rt DOUBLE, tool_type VARCHAR
     )`);
+    await conn.run(`ALTER TABLE agg_run_summary ADD COLUMN IF NOT EXISTS tool_type VARCHAR`);
     await conn.run(`DELETE FROM agg_run_summary WHERE run_id = '${ridEsc}'`);
     await conn.run(`
-      INSERT INTO agg_run_summary
+      INSERT INTO agg_run_summary (
+        run_id, sequence_num, project_name, test_name, start_time, end_time,
+        duration_secs, bucket_secs, peak_vus, total_samples, passed_samples, failed_samples,
+        avg_rt, p90_rt, p95_rt, p99_rt, tool_type
+      )
       SELECT
         CAST(run_id AS VARCHAR), CAST(MAX(sequence_num) AS INTEGER), FIRST(project_name), FIRST(test_name),
         MIN(timestamp), MAX(timestamp),
@@ -550,7 +595,8 @@ export async function registerCsvFiles({
         ROUND(AVG(elapsed), 1),
         ROUND(QUANTILE_CONT(elapsed, 0.90), 1),
         ROUND(QUANTILE_CONT(elapsed, 0.95), 1),
-        ROUND(QUANTILE_CONT(elapsed, 0.99), 1)
+        ROUND(QUANTILE_CONT(elapsed, 0.99), 1),
+        COALESCE(MAX(NULLIF(TRIM(tool_type), '')), ${sqlStr(resolvedToolId)})
       FROM performance_history
       WHERE CAST(run_id AS VARCHAR) = '${ridEsc}'${HARDCODED_PARALLEL_EXCL}
       GROUP BY run_id

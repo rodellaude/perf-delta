@@ -40,6 +40,9 @@ export interface StaticHtmlExportOptions {
   visibleSeries: TelemetryPoint[];
   scopeLabel: string;
   theme: 'dark' | 'light';
+  themePreset?: string;
+  darkThemePreset?: string;
+  lightThemePreset?: string;
   aiSummary?: StaticHtmlAiSummary | null;
   rawErrorDetails?: PerformanceTestRun['errorDetails'];
   diagnostics?: OfflineReportPayload['diagnostics'];
@@ -55,7 +58,9 @@ function esc(val: unknown): string {
 }
 
 function renderBoldHtml(text: string): string {
-  return esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  return esc(text)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
 }
 
 function fmtDeltaPill(
@@ -615,16 +620,16 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       --grid: #1F2937;
     }
     html[data-theme="light"] {
-      --bg: #F3F4F6;
-      --surface: #FFFFFF;
-      --surface-2: #F9FAFB;
-      --border: #E5E7EB;
-      --text: #111827;
-      --text-2: #374151;
-      --muted: #6B7280;
-      --cyan: #0891B2;
+      --bg: #E6ECF2;
+      --surface: #F1F5F9;
+      --surface-2: #DCE4EE;
+      --border: #C5D0DE;
+      --text: #0F172A;
+      --text-2: #334155;
+      --muted: #475569;
+      --cyan: #0E7490;
       --cyan-hi: #0E7490;
-      --grid: #E5E7EB;
+      --grid: #CBD5E1;
     }
     * { box-sizing: border-box; }
     body {
@@ -1453,6 +1458,9 @@ export async function exportStaticHtmlReport(opts: StaticHtmlExportOptions): Pro
           version: 1,
           exportedAt: new Date().toISOString(),
           theme: opts.theme,
+          themePreset: opts.themePreset,
+          darkThemePreset: opts.darkThemePreset,
+          lightThemePreset: opts.lightThemePreset,
           selectedRunId: opts.selectedRunId || opts.run.id,
           baselineRunIds: opts.baselineRunIds || bases.map((b) => b.id),
           runs: embeddedRuns,

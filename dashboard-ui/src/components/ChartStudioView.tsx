@@ -425,15 +425,19 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   // Hydrate shelves when opening a saved chart via "Edit in Chart Studio"
   const hydratedEditIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!editingChart || hydratedEditIdRef.current === editingChart.chartId) return;
+    if (!editingChart) {
+      hydratedEditIdRef.current = null;
+      return;
+    }
+    if (hydratedEditIdRef.current === editingChart.chartId) return;
     hydratedEditIdRef.current = editingChart.chartId;
     const cfg = editingChart.config || {};
     if (cfg.markType && ['grouped-bar', 'stacked-bar', 'line', 'area', 'scatter'].includes(cfg.markType)) {
       setChartType(cfg.markType as StudioChartType);
     }
     if (cfg.axisScale === 'shared' || cfg.axisScale === 'independent') setAxisScale(cfg.axisScale);
-    if (typeof cfg.combineMeasures === 'boolean') setCombineMeasures(cfg.combineMeasures);
-    if (typeof cfg.showSlaLine === 'boolean') setShowSlaLine(cfg.showSlaLine);
+    setCombineMeasures(Boolean(cfg.combineMeasures));
+    setShowSlaLine(Boolean(cfg.showSlaLine));
     if (typeof cfg.timeBucketSecs === 'number') setTimeBucketSecs(cfg.timeBucketSecs);
     if (typeof cfg.binMs === 'number') setBinMs(cfg.binMs);
     if (typeof cfg.topN === 'number') setTopN(cfg.topN);
@@ -768,6 +772,8 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
   ) => {
     setError(null);
     setOpenFilterKey(null);
+    setCombineMeasures(false);
+    setShowSlaLine(false);
     if (recipe === 'scen-p95') {
       setChartType('grouped-bar');
       setColumns([{ id: 'scenario', kind: 'dimension' }]);

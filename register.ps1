@@ -1,15 +1,19 @@
 [CmdletBinding()]
 param(
     [string]$rawResultsFolder = "",
-    [string]$toolType = "jmeter",
+    [string]$toolType = "auto",
     [string]$labelFilterParam = "",
+    [string]$projectName = "",
+    [string]$testName = "",
+    [string]$appName = "",
+    [string]$runId = "",
     [switch]$replaceExisting
 )
 
 ###################################################
 # register.ps1 - Perf-Delta Pure-Node.js Vault Registration CLI (Windows)
-# Ingests JMeter or NeoLoad CSV results directly into Data/Performance_Vault.db
-# using DuckDB's native C++ CSV reader and builds all 6 agg_* summary tables.
+# Ingests JMeter, NeoLoad, k6, LoadRunner, Gatling, Locust, or Custom CSV results
+# directly into Data/Performance_Vault.db using DuckDB's native C++ reader.
 # Zero R dependency — requires only Node.js 20+ LTS.
 ###################################################
 $ErrorActionPreference = "Stop"
@@ -38,33 +42,49 @@ if (-not (Test-Path (Join-Path $ApiDir "node_modules"))) {
 $isInteractive = [string]::IsNullOrWhiteSpace($rawResultsFolder)
 if ($isInteractive) {
     Write-Host "--- Perf-Delta - DuckDB Vault Registration (Node.js) ---" -ForegroundColor Cyan
-    Write-Host "Select Tool Type:" -ForegroundColor Yellow
-    Write-Host "1. JMeter (Default)"
-    Write-Host "2. NeoLoad"
-    while ($true) {
-        $toolChoice = (Read-Host "Enter choice (1 or 2, or press Enter for default)").Trim()
-        if ([string]::IsNullOrWhiteSpace($toolChoice) -or $toolChoice -eq "1") { $toolType = "jmeter"; break }
-        if ($toolChoice -eq "2") { $toolType = "neoload"; break }
-        Write-Host "Invalid choice! Enter 1, 2, or press Enter." -ForegroundColor Red
+    Write-Host "Select Tool Profile:" -ForegroundColor Yellow
+    Write-Host "0. Auto-Detect (Default)"
+    Write-Host "1. Apache JMeter (.csv / .jtl)"
+    Write-Host "2. Tricentis NeoLoad (.csv)"
+    Write-Host "3. Grafana k6 (.csv)"
+    Write-Host "4. OpenText LoadRunner (.csv)"
+    Write-Host "5. Gatling (simulation.log / .tsv)"
+    Write-Host "6. Locust (per-request .csv)"
+    Write-Host "   Or type a custom profile ID from config.yaml"
+    $toolChoice = (Read-Host "Enter choice (0-6, custom ID, or press Enter for Auto-Detect)").Trim()
+    switch ($toolChoice) {
+        ""  { $toolType = "auto" }
+        "0" { $toolType = "auto" }
+        "1" { $toolType = "jmeter" }
+        "2" { $toolType = "neoload" }
+        "3" { $toolType = "k6" }
+        "4" { $toolType = "loadrunner" }
+        "5" { $toolType = "gatling" }
+        "6" { $toolType = "locust" }
+        default { $toolType = $toolChoice.ToLower() }
     }
 
     Write-Host ""
-    Write-Host "Required CSV Naming Convention in Target Folder:" -ForegroundColor Cyan
+    Write-Host "Filename convention (auto-filled when matched, otherwise provide manual metadata):" -ForegroundColor Cyan
     Write-Host "<ProjectName>_<TestType>_<AppName>_<BuildId>_<Timestamp>.csv" -ForegroundColor DarkGray
-    Write-Host "e.g., ECAN_PeakLoad_ECan-UAT_10008_20261126.csv" -ForegroundColor DarkGray
     Write-Host ""
     while ([string]::IsNullOrWhiteSpace($rawResultsFolder)) {
-        $rawResultsFolder = (Read-Host "Enter FULL folder path (or single .csv file path)").Trim().Trim('"')
-        if ([string]::IsNullOrWhiteSpace($rawResultsFolder)) { Write-Host "Folder or CSV file path is required!" -ForegroundColor Red }
+        $rawResultsFolder = (Read-Host "Enter FULL folder path or single result file (.csv, .jtl, .tsv, .log)").Trim().Trim('"')
+        if ([string]::IsNullOrWhiteSpace($rawResultsFolder)) { Write-Host "Folder or file path is required!" -ForegroundColor Red }
     }
+    Write-Host "Optional manual metadata (leave blank if filename matches 5-segment convention):" -ForegroundColor DarkGray
+    if ([string]::IsNullOrWhiteSpace($projectName)) { $projectName = (Read-Host "  Project Name (optional)").Trim() }
+    if ([string]::IsNullOrWhiteSpace($testName))    { $testName    = (Read-Host "  Test Type    (optional, e.g. PeakLoad)").Trim() }
+    if ([string]::IsNullOrWhiteSpace($appName))     { $appName     = (Read-Host "  App Name     (optional)").Trim() }
+    if ([string]::IsNullOrWhiteSpace($runId))       { $runId       = (Read-Host "  Build / Run ID (optional)").Trim() }
 }
 
 $cliArgs = @("--folder=$rawResultsFolder", "--tool=$toolType")
-if (-not [string]::IsNullOrWhiteSpace($labelFilterParam)) {
-    $cliArgs += "--labelFilterParam=$labelFilterParam"
-}
-if ($replaceExisting) {
-    $cliArgs += "--replaceExisting"
-}
+if (-not [string]::IsNullOrWhiteSpace($labelFilterParam)) { $cliArgs += "--labelFilterParam=$labelFilterParam" }
+if (-not [string]::IsNullOrWhiteSpace($projectName))      { $cliArgs += "--projectName=$projectName" }
+if (-not [string]::IsNullOrWhiteSpace($testName))         { $cliArgs += "--testName=$testName" }
+if (-not [string]::IsNullOrWhiteSpace($appName))          { $cliArgs += "--appName=$appName" }
+if (-not [string]::IsNullOrWhiteSpace($runId))            { $cliArgs += "--runId=$runId" }
+if ($replaceExisting) { $cliArgs += "--replaceExisting" }
 & node $CliScript @cliArgs
 exit $LASTEXITCODE

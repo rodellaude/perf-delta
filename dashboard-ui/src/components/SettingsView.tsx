@@ -40,7 +40,9 @@ interface SettingsPayload {
   general: {
     project: string;
     version: string;
-    reportTheme: 'cyber-slate' | 'light';
+    reportTheme: 'cyber-slate' | 'obsidian' | 'midnight-indigo' | 'soft-slate' | 'warm-stone' | 'light';
+    darkTheme: 'cyber-slate' | 'obsidian' | 'midnight-indigo';
+    lightTheme: 'soft-slate' | 'warm-stone';
     sourceTimezone: string;
     displayTimezone: string;
     showTimezoneAbbr: boolean;
@@ -88,7 +90,7 @@ interface SettingsPayload {
 
 interface SettingsViewProps {
   vaultRuns: PerformanceTestRun[];
-  onSettingsSaved: () => Promise<void> | void;
+  onSettingsSaved: (updatedThemes?: { darkTheme?: string; lightTheme?: string }) => Promise<void> | void;
   onOpenRegisterView?: () => void;
 }
 
@@ -149,8 +151,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [regTool, setRegTool] = useState<string>('auto');
   const [regFiles, setRegFiles] = useState<File[]>([]);
   const [regFolder, setRegFolder] = useState('');
+  const [regProject, setRegProject] = useState('');
+  const [regTest, setRegTest] = useState('');
+  const [regApp, setRegApp] = useState('');
+  const [regRunId, setRegRunId] = useState('');
   const [registering, setRegistering] = useState(false);
   const [regStatus, setRegStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const regNeedsManualMeta =
+    regMode === 'upload' &&
+    regFiles.some((f) => f.name.replace(/\.(csv|jtl|tsv|log)$/i, '').split('_').length < 4);
 
   const handleRegisterRun = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,26 +168,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setRegistering(true);
     try {
       let res: Response;
+      const sendMeta = regNeedsManualMeta || Boolean(regTest.trim() || regApp.trim() || regRunId.trim());
       if (regMode === 'upload') {
         if (regFiles.length === 0) {
-          setRegStatus({ ok: false, text: 'Select at least one .csv file to upload.' });
+          setRegStatus({ ok: false, text: 'Select at least one result file (.csv, .jtl, .tsv, .log) to upload.' });
           setRegistering(false);
           return;
         }
         const fd = new FormData();
         fd.append('toolType', regTool);
+        if (sendMeta) {
+          if (regProject.trim()) fd.append('projectName', regProject.trim());
+          if (regTest.trim()) fd.append('testName', regTest.trim());
+          if (regApp.trim()) fd.append('appName', regApp.trim());
+          if (regRunId.trim()) fd.append('runId', regRunId.trim());
+        }
         for (const f of regFiles) fd.append('files', f);
         res = await fetch('/api/runs/register', { method: 'POST', body: fd });
       } else {
         if (!regFolder.trim()) {
-          setRegStatus({ ok: false, text: 'Enter a valid folder path on the server.' });
+          setRegStatus({ ok: false, text: 'Enter a valid folder or file path on the server.' });
           setRegistering(false);
           return;
         }
         res = await fetch('/api/runs/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ folderPath: regFolder.trim(), toolType: regTool }),
+          body: JSON.stringify({
+            folderPath: regFolder.trim(),
+            toolType: regTool,
+            projectName: sendMeta ? regProject.trim() || undefined : undefined,
+            testName: sendMeta ? regTest.trim() || undefined : undefined,
+            appName: sendMeta ? regApp.trim() || undefined : undefined,
+            runId: sendMeta ? regRunId.trim() || undefined : undefined,
+          }),
         });
       }
       const data = await res.json();
@@ -186,7 +210,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } else {
         setRegFiles([]);
         setRegFolder('');
-        await onSettingsSaved();
+        setRegProject('');
+        setRegTest('');
+        setRegApp('');
+        setRegRunId('');
+        await onSettingsSaved({
+        darkTheme: data.settings?.general?.darkTheme,
+        lightTheme: data.settings?.general?.lightTheme,
+      });
         setRegStatus({
           ok: true,
           text: `Registered #${data.runId} (${data.projectName} - ${data.testName}): ${Number(data.totalSamples).toLocaleString()} samples, Peak ${data.peakVUs} VUs, P95 ${data.p95Rt} ms in ${(data.elapsedMs / 1000).toFixed(2)}s.`,
@@ -223,7 +254,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       setDeleteTarget(null);
       setDeleteConfirmText('');
-      await onSettingsSaved();
+      await onSettingsSaved({
+        darkTheme: data.settings?.general?.darkTheme,
+        lightTheme: data.settings?.general?.lightTheme,
+      });
       setSavedBanner(`Deleted run #${rawId} from Performance_Vault.db.`);
       window.setTimeout(() => setSavedBanner(null), 4000);
     } catch (err) {
@@ -335,7 +369,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setClearGeminiKey(false);
       setNewAmplifyToken('');
       setClearAmplifyToken(false);
-      await onSettingsSaved();
+      await onSettingsSaved({
+        darkTheme: data.settings?.general?.darkTheme,
+        lightTheme: data.settings?.general?.lightTheme,
+      });
       setSavedBanner('Settings saved to YAML & live metrics refreshed.');
       window.setTimeout(() => setSavedBanner(null), 4000);
     } catch (err) {
@@ -1307,7 +1344,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               value={newExclusion}
               onChange={(e) => setNewExclusion(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleAddExclusion()}
-              placeholder="Add JMeter label to exclude (e.g. c_Thinktime)"
+              placeholder="Add transaction label to exclude (e.g. c_Thinktime)"
               className="flex-1 rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
             />
             <button
@@ -1485,6 +1522,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {registering ? 'Ingesting...' : 'Register Run'}
               </button>
             </div>
+            {(regNeedsManualMeta || regRunId || regTest) && (
+              <div className="rounded-md border border-[#06B6D4]/30 bg-[#06B6D4]/5 p-2.5 space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-[#22D3EE]">
+                  Manual Run Metadata (Required for non-5-segment filenames)
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <input
+                    type="text"
+                    value={regProject}
+                    onChange={(e) => setRegProject(e.target.value)}
+                    placeholder="Project (e.g. ECAN)"
+                    className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={regTest}
+                    onChange={(e) => setRegTest(e.target.value)}
+                    placeholder="Test Type (e.g. PeakLoad)"
+                    className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={regApp}
+                    onChange={(e) => setRegApp(e.target.value)}
+                    placeholder="App Name (e.g. API)"
+                    className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={regRunId}
+                    onChange={(e) => setRegRunId(e.target.value)}
+                    placeholder="Build ID (e.g. 10010)"
+                    className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-1 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
           </form>
 
           <div className="rounded-lg border border-[#1F2937] bg-[#111827] overflow-hidden">
@@ -1668,26 +1742,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
-                Static HTML Default Theme
-              </label>
-              <select
-                value={draft.general.reportTheme}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    general: {
-                      ...draft.general,
-                      reportTheme: e.target.value === 'light' ? 'light' : 'cyber-slate',
-                    },
-                  })
-                }
-                className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
-              >
-                <option value="cyber-slate">Cyber-Slate (Dark)</option>
-                <option value="light">Classic Light</option>
-              </select>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                  Dark Theme
+                </label>
+                <select
+                  value={draft.general.darkTheme || 'cyber-slate'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      general: {
+                        ...draft.general,
+                        darkTheme: e.target.value as typeof draft.general.darkTheme,
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                >
+                  <option value="cyber-slate">Cyber Slate</option>
+                  <option value="obsidian">Obsidian Graphite</option>
+                  <option value="midnight-indigo">Midnight Indigo</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                  Light Theme (Low-Glare)
+                </label>
+                <select
+                  value={draft.general.lightTheme || 'soft-slate'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      general: {
+                        ...draft.general,
+                        lightTheme: e.target.value as typeof draft.general.lightTheme,
+                      },
+                    })
+                  }
+                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                >
+                  <option value="soft-slate">Soft Slate</option>
+                  <option value="warm-stone">Warm Stone</option>
+                </select>
+              </div>
             </div>
           </div>
 

@@ -542,12 +542,14 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla, timezon
       : totalSamples;
     const cleanFailedSamples = rawErrRows.reduce((acc, d) => acc + toNum(d.error_count, 0), 0);
 
+    const storedToolId = sanitizeProfileId(r.tool_type) || 'jmeter';
+    const storedToolLabel = storedToolId.toUpperCase();
     runs.push({
-      id: `vault-jmeter-${rid}`,
+      id: `vault-${storedToolId}-${rid}`,
       name: `${r.project_name} - ${r.test_name} #${rid}`,
       source: 'duckdb-vault',
-      tool: 'JMETER',
-      environment: 'VAULT · AGG',
+      tool: storedToolLabel,
+      environment: `VAULT · ${storedToolLabel}`,
       startedAt: toIso(r.start_time, timezone),
       endedAt: toIso(r.end_time, timezone),
       durationMinutes: Math.max(Number((durSecs / 60).toFixed(1)), 0.1),
@@ -679,7 +681,8 @@ async function fetchRunsFromDuckDB() {
           ROUND(QUANTILE_CONT(elapsed, 0.99), 1) AS p99_rt,
           SUM(CASE WHEN (${isPassExpr}) AND elapsed <= (${thresholdExpr}) THEN 1 ELSE 0 END) AS apdex_satisfied,
           SUM(CASE WHEN (${isPassExpr}) AND elapsed > (${thresholdExpr}) AND elapsed <= (4 * (${thresholdExpr})) THEN 1 ELSE 0 END) AS apdex_tolerating,
-          SUM(CASE WHEN NOT (${isPassExpr}) OR elapsed > (4 * (${thresholdExpr})) THEN 1 ELSE 0 END) AS apdex_frustrated
+          SUM(CASE WHEN NOT (${isPassExpr}) OR elapsed > (4 * (${thresholdExpr})) THEN 1 ELSE 0 END) AS apdex_frustrated,
+          ${cols.has('tool_type') ? `COALESCE(MAX(NULLIF(TRIM(CAST(tool_type AS VARCHAR)), '')), '${toolLabel.toLowerCase()}')` : `'${toolLabel.toLowerCase()}'`} AS tool_type
         FROM ${tbl}
         WHERE 1=1 ${exclSql}
         GROUP BY run_id
@@ -978,14 +981,16 @@ async function fetchRunsFromDuckDB() {
         const apTot = Math.max(apSat + apTol + apFru, 1);
         const apScore = Number(((apSat + 0.5 * apTol) / apTot).toFixed(2));
 
+        const runToolId = sanitizeProfileId(r.tool_type) || toolLabel.toLowerCase();
+        const runToolUpper = runToolId.toUpperCase();
         runs.push({
-          id: `vault-${toolLabel.toLowerCase()}-${rid}`,
+          id: `vault-${runToolId}-${rid}`,
           name: `${r.project_name} - ${r.test_name} #${rid}`,
           source: 'duckdb-vault',
-          tool: toolLabel,
-          environment: `VAULT · ${toolLabel}`,
-          startedAt: toIso(r.start_time),
-          endedAt: toIso(r.end_time),
+          tool: runToolUpper,
+          environment: `VAULT · ${runToolUpper}`,
+          startedAt: toIso(r.start_time, timezone),
+          endedAt: toIso(r.end_time, timezone),
           durationMinutes: Math.max(Number((durSecs / 60).toFixed(1)), 0.1),
           sla: {
             p95Ms: sla.defaultP95Sla,
@@ -1144,15 +1149,37 @@ function requireAdmin(req, res, next) {
   return next();
 }
 
+function resolveWorkspaceThemes(cfg) {
+  const validDark = ['cyber-slate', 'obsidian', 'midnight-indigo'];
+  const validLight = ['soft-slate', 'warm-stone'];
+  const rawReport = String(cfg?.params?.report_theme ?? '').trim().toLowerCase();
+  const rawDark = String(cfg?.params?.dark_theme ?? '').trim().toLowerCase();
+  const rawLight = String(cfg?.params?.light_theme ?? '').trim().toLowerCase();
+  const darkTheme = validDark.includes(rawDark)
+    ? rawDark
+    : validDark.includes(rawReport)
+    ? rawReport
+    : 'cyber-slate';
+  const lightTheme = validLight.includes(rawLight)
+    ? rawLight
+    : validLight.includes(rawReport)
+    ? rawReport
+    : 'soft-slate';
+  return { darkTheme, lightTheme };
+}
+
 app.get('/api/auth/status', (req, res) => {
   const sec = readSecrets();
   const setupRequired = !Boolean(sec.admin_password_hash);
   const sess = getSession(req);
+  const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
+  const cfg = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
   return res.json({
     ok: true,
     authenticated: Boolean(sess),
     username: sess ? sess.username : null,
     setupRequired,
+    themes: resolveWorkspaceThemes(cfg),
   });
 });
 
@@ -1322,7 +1349,7 @@ app.post('/api/runs/inspect-path', requireAdmin, async (req, res) => {
   try {
     const rawTarget = String(req.body?.targetPath || req.body?.folderPath || '').trim().replace(/^"|"$/g, '');
     if (!rawTarget) {
-      return res.status(400).json({ ok: false, error: 'Please enter a folder or .csv file path to preview.' });
+      return res.status(400).json({ ok: false, error: 'Please enter a folder or result file (.csv, .jtl, .tsv, .log) path to preview.' });
     }
     if (!fs.existsSync(rawTarget)) {
       return res.status(400).json({ ok: false, error: `Path not found on server: ${rawTarget}` });
@@ -1331,14 +1358,14 @@ app.post('/api/runs/inspect-path', requireAdmin, async (req, res) => {
     const stat = fs.statSync(rawTarget);
     let candidatePaths = [];
     if (stat.isFile()) {
-      if (!/\.csv$/i.test(rawTarget)) {
-        return res.status(400).json({ ok: false, error: `Selected file is not a .csv file: ${path.basename(rawTarget)}` });
+      if (!/\.(csv|jtl|tsv|log)$/i.test(rawTarget)) {
+        return res.status(400).json({ ok: false, error: `Selected file must be .csv, .jtl, .tsv, or .log: ${path.basename(rawTarget)}` });
       }
       candidatePaths = [rawTarget];
     } else if (stat.isDirectory()) {
-      const csvNames = fs.readdirSync(rawTarget).filter((n) => /\.csv$/i.test(n)).sort();
+      const csvNames = fs.readdirSync(rawTarget).filter((n) => /\.(csv|jtl|tsv|log)$/i.test(n)).sort();
       if (csvNames.length === 0) {
-        return res.status(400).json({ ok: false, error: `No .csv files found in folder: ${rawTarget}` });
+        return res.status(400).json({ ok: false, error: `No .csv, .jtl, .tsv, or .log files found in folder: ${rawTarget}` });
       }
       candidatePaths = csvNames.map((n) => path.join(rawTarget, n));
     } else {
@@ -1351,10 +1378,12 @@ app.post('/api/runs/inspect-path', requireAdmin, async (req, res) => {
       try {
         const parsed = parseCsvFilename(name);
         return { name, sizeBytes, parsed, error: null };
-      } catch (err) {
-        return { name, sizeBytes, parsed: null, error: err?.message || 'Invalid CSV filename.' };
+      } catch {
+        // Non-5-segment filenames (e.g. k6-output.csv, simulation.log) are allowed via Manual Run Metadata
+        return { name, sizeBytes, parsed: null, error: null };
       }
     });
+    const needsManualMeta = files.some((f) => !f.parsed);
 
     const uniqueRunIds = [...new Set(files.filter((f) => f.parsed).map((f) => f.parsed.run_id))];
     const uniqueApps = [...new Set(files.filter((f) => f.parsed).map((f) => f.parsed.app_name))];
@@ -1392,6 +1421,7 @@ app.post('/api/runs/inspect-path', requireAdmin, async (req, res) => {
       uniqueRunIds,
       uniqueApps,
       existingRunInVault,
+      needsManualMeta,
     });
   } catch (err) {
     return res.status(400).json({ ok: false, error: err?.message || 'Failed to inspect path.' });
@@ -1509,6 +1539,11 @@ app.post('/api/runs/register', requireAdmin, (req, res) => {
   if (isMultipart) {
     csvUpload.array('files', 30)(req, res, (err) => {
       if (err) {
+        if (Array.isArray(req.files)) {
+          for (const f of req.files) {
+            try { if (f?.path && fs.existsSync(f.path)) fs.unlinkSync(f.path); } catch { /* ignore */ }
+          }
+        }
         return res.status(400).json({ ok: false, error: err.message || 'File upload failed.' });
       }
       handleRegister(req.files || []);
@@ -1531,12 +1566,18 @@ app.delete('/api/runs/:runId', requireAdmin, async (req, res) => {
 
   let instance = null;
   let conn = null;
+  let txOpen = false;
   try {
     instance = await DuckDBInstance.create(dbPath);
     conn = await instance.connect();
+    await conn.run('BEGIN TRANSACTION');
+    txOpen = true;
     const existingTables = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
     const ridEsc = rawRunId.replace(/'/g, "''");
     const fullEsc = fullId.replace(/'/g, "''");
+    const ridRegex = rawRunId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "''");
+    const runMatchSql = (col) =>
+      `(${col} = '${ridEsc}' OR ${col} = '${fullEsc}' OR regexp_matches(${col}, '^vault-[a-z0-9_]+-${ridRegex}$', 'i'))`;
 
     const targetTables = [
       'performance_history',
@@ -1553,27 +1594,28 @@ app.delete('/api/runs/:runId', requireAdmin, async (req, res) => {
     }
     if (existingTables.includes('ai_summaries')) {
       await conn.run(
-        `DELETE FROM ai_summaries WHERE run_id = '${ridEsc}' OR run_id = '${fullEsc}' OR run_id LIKE '%-${ridEsc}' OR baseline_run_id = '${ridEsc}' OR baseline_run_id = '${fullEsc}' OR baseline_run_id LIKE '%-${ridEsc}'`
+        `DELETE FROM ai_summaries WHERE ${runMatchSql('run_id')} OR ${runMatchSql('baseline_run_id')}`
       );
       tablesCleared.push('ai_summaries');
     }
     if (existingTables.includes('diagnostic_charts')) {
-      await conn.run(
-        `DELETE FROM diagnostic_charts WHERE run_id = '${ridEsc}' OR run_id = '${fullEsc}' OR run_id LIKE '%-${ridEsc}'`
-      );
+      await conn.run(`DELETE FROM diagnostic_charts WHERE ${runMatchSql('run_id')}`);
       tablesCleared.push('diagnostic_charts');
     }
     if (existingTables.includes('diagnostic_charts_settings')) {
-      await conn.run(
-        `DELETE FROM diagnostic_charts_settings WHERE run_id = '${ridEsc}' OR run_id = '${fullEsc}' OR run_id LIKE '%-${ridEsc}'`
-      );
+      await conn.run(`DELETE FROM diagnostic_charts_settings WHERE ${runMatchSql('run_id')}`);
       tablesCleared.push('diagnostic_charts_settings');
     }
+    await conn.run('COMMIT');
+    txOpen = false;
     await conn.run('CHECKPOINT;');
     invalidateRunsCache();
     console.log(`[dashboard-api] Admin '${req.adminUser}' deleted run '${rawRunId}' from ${tablesCleared.join(', ')}`);
     return res.json({ ok: true, deletedRunId: rawRunId, tablesCleared });
   } catch (err) {
+    if (txOpen && conn) {
+      try { await conn.run('ROLLBACK'); } catch { /* ignore */ }
+    }
     console.error('[dashboard-api] Delete run failed:', err.message);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to delete run.' });
   } finally {
@@ -3402,7 +3444,10 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
           ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
           CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
           COUNT(*) AS tx_count,
-          ROUND(AVG(COALESCE(t.allThreads, 0)), 0) AS active_vus,
+          GREATEST(
+            ROUND(AVG(COALESCE(t.allThreads, 0)), 0),
+            COUNT(DISTINCT CONCAT(COALESCE(CAST(t.thread_group AS VARCHAR), ''), '|', COALESCE(CAST(t.threadName AS VARCHAR), '')))
+          ) AS active_vus,
           ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.95), 1) AS p95_ms,
           ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.50), 1) AS p50_ms,
           SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count
@@ -5199,7 +5244,13 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
             ? wrapCol('GREATEST(GREATEST(elapsed, 0) - GREATEST(LEAST(COALESCE(Latency, 0), GREATEST(elapsed, 0)), 0), 0)')
             : '0';
         case 'active_vus':
-          return colSet.has('allThreads') ? 'COALESCE(MAX(TRY_CAST(allThreads AS INTEGER)), 0)' : '0';
+          return colSet.has('allThreads') && colSet.has('thread_group') && colSet.has('threadName')
+            ? "GREATEST(COALESCE(MAX(TRY_CAST(allThreads AS INTEGER)), 0), COUNT(DISTINCT CONCAT(COALESCE(CAST(thread_group AS VARCHAR), ''), '|', COALESCE(CAST(threadName AS VARCHAR), ''))))"
+            : colSet.has('allThreads')
+            ? 'COALESCE(MAX(TRY_CAST(allThreads AS INTEGER)), 0)'
+            : colSet.has('threadName')
+            ? 'COUNT(DISTINCT threadName)'
+            : '0';
         default:
           return null;
       }
@@ -6404,7 +6455,15 @@ function buildSettingsPayload() {
     general: {
       project: String(cfg?.params?.project ?? ''),
       version: String(cfg?.params?.version ?? 'v2.0'),
-      reportTheme: String(cfg?.params?.report_theme ?? 'cyber-slate') === 'light' ? 'light' : 'cyber-slate',
+      reportTheme: (() => {
+        const rawT = String(cfg?.params?.report_theme ?? 'cyber-slate').trim().toLowerCase();
+        if (rawT === 'light') return 'soft-slate';
+        return ['cyber-slate', 'obsidian', 'midnight-indigo', 'soft-slate', 'warm-stone'].includes(rawT)
+          ? rawT
+          : 'cyber-slate';
+      })(),
+      darkTheme: resolveWorkspaceThemes(cfg).darkTheme,
+      lightTheme: resolveWorkspaceThemes(cfg).lightTheme,
       sourceTimezone: String(cfg?.timezone?.source_timezone ?? 'UTC'),
       displayTimezone: String(cfg?.timezone?.display_timezone ?? 'Pacific/Auckland'),
       showTimezoneAbbr: cfg?.timezone?.show_timezone_abbr !== false,
@@ -6467,7 +6526,6 @@ function buildSettingsPayload() {
 
 app.get('/api/settings', requireAdmin, (_req, res) => {
   try {
-    invalidateRunsCache();
     return res.json({ ok: true, settings: buildSettingsPayload() });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to read settings.' });
@@ -6480,14 +6538,32 @@ app.put('/api/settings', requireAdmin, (req, res) => {
     const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
     const cfg = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
 
-    // 1. Update config.yaml (preserving untouched keys like tool_mappings, workload_profile, bin_size)
+    // 1. Update config.yaml (preserving untouched keys like workload_profile, bin_size)
     if (body.general) {
       const g = body.general;
       cfg.params = cfg.params && typeof cfg.params === 'object' ? cfg.params : {};
       if (g.project !== undefined) cfg.params.project = String(g.project);
       if (g.version !== undefined) cfg.params.version = String(g.version || 'v2.0');
+      if (g.darkTheme !== undefined) {
+        const rawD = String(g.darkTheme || '').trim().toLowerCase();
+        cfg.params.dark_theme = ['cyber-slate', 'obsidian', 'midnight-indigo'].includes(rawD)
+          ? rawD
+          : 'cyber-slate';
+      }
+      if (g.lightTheme !== undefined) {
+        const rawL = String(g.lightTheme || '').trim().toLowerCase();
+        cfg.params.light_theme = ['soft-slate', 'warm-stone'].includes(rawL)
+          ? rawL
+          : 'soft-slate';
+      }
       if (g.reportTheme !== undefined) {
-        cfg.params.report_theme = g.reportTheme === 'light' ? 'light' : 'cyber-slate';
+        const rawT = String(g.reportTheme || '').trim().toLowerCase();
+        cfg.params.report_theme =
+          rawT === 'light'
+            ? 'soft-slate'
+            : ['cyber-slate', 'obsidian', 'midnight-indigo', 'soft-slate', 'warm-stone'].includes(rawT)
+            ? rawT
+            : 'cyber-slate';
       }
       cfg.timezone = cfg.timezone && typeof cfg.timezone === 'object' ? cfg.timezone : { source_timezone: 'UTC' };
       if (g.sourceTimezone !== undefined && String(g.sourceTimezone).trim()) {
@@ -6534,15 +6610,13 @@ app.put('/api/settings', requireAdmin, (req, res) => {
 
     if (body.sources) {
       const src = body.sources;
-      if (src.defaultToolType && String(src.defaultToolType).trim()) {
-        cfg.tool_type = sanitizeProfileId(src.defaultToolType) || 'jmeter';
-      }
       if (Array.isArray(src.profiles)) {
         const nextProfiles = {};
         const nextMappings = {};
         for (const p of src.profiles) {
           const id = sanitizeProfileId(p?.id || p?.name);
           if (!id) continue;
+          const parserMode = ['wide-csv', 'k6-csv', 'gatling-log'].includes(p.parserMode) ? p.parserMode : 'wide-csv';
           const cleanMap = {};
           if (p.mapping && typeof p.mapping === 'object') {
             for (const [k, v] of Object.entries(p.mapping)) {
@@ -6550,9 +6624,18 @@ app.put('/api/settings', requireAdmin, (req, res) => {
               if (val) cleanMap[k] = val;
             }
           }
+          if (parserMode === 'wide-csv') {
+            const missing = ['timestamp', 'elapsed', 'label'].filter((reqKey) => !cleanMap[reqKey]);
+            if (missing.length > 0) {
+              return res.status(400).json({
+                ok: false,
+                error: `Profile '${p.name || id}' is missing required column mappings: ${missing.join(', ')}.`,
+              });
+            }
+          }
           nextProfiles[id] = {
             name: String(p.name || id).trim(),
-            parserMode: ['wide-csv', 'k6-csv', 'gatling-log'].includes(p.parserMode) ? p.parserMode : 'wide-csv',
+            parserMode,
             latencyUnit: p.latencyUnit === 's' ? 's' : 'ms',
             delimiter: ['auto', ',', '\t', ';'].includes(p.delimiter) ? p.delimiter : 'auto',
             fileExtensions: Array.isArray(p.fileExtensions) && p.fileExtensions.length > 0 ? p.fileExtensions.map(String) : ['.csv'],
@@ -6563,6 +6646,14 @@ app.put('/api/settings', requireAdmin, (req, res) => {
         }
         cfg.tool_profiles = nextProfiles;
         cfg.tool_mappings = nextMappings;
+      }
+      if (src.defaultToolType && String(src.defaultToolType).trim()) {
+        const requestedDefault = sanitizeProfileId(src.defaultToolType) || 'auto';
+        const validProfiles = mergeToolProfiles(cfg);
+        cfg.tool_type =
+          requestedDefault === 'auto' || validProfiles[requestedDefault]
+            ? requestedDefault
+            : 'auto';
       }
     }
 

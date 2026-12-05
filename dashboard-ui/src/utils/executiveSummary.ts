@@ -128,7 +128,11 @@ export function synthesizeExecutiveSummary(
     }
   }
 
-  const rtFailed = rtEnabled && (rtBreachedEps.length > 0 || run.summary.p95ResponseTimeMs > run.sla.p95Ms);
+  const isP90 = (run.sla.rtMetric || 'p95').toLowerCase() === 'p90';
+  const getRunRt = (r: PerformanceTestRun): number =>
+    isP90 ? (r.summary.p90ResponseTimeMs ?? r.summary.p95ResponseTimeMs) : r.summary.p95ResponseTimeMs;
+
+  const rtFailed = rtEnabled && (rtBreachedEps.length > 0 || getRunRt(run) > run.sla.p95Ms);
   const errFailed = errEnabled && (errBreachedEps.length > 0 || run.summary.errorRatePct > run.sla.errorRatePct);
   const overallStatus: 'PASS' | 'FAIL' | 'INFO' = !showOverall
     ? 'INFO'
@@ -138,8 +142,14 @@ export function synthesizeExecutiveSummary(
 
   const testTitle = run.name.replace(/^\[Vault\]\s*/i, '').replace(/\s*#[^\s]+$/, '').trim() || run.name;
   const runDate = run.startedAt ? run.startedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
-  const rtMetric = (run.sla.rtMetric || 'p95').toUpperCase();
-  const cleanBaseId = baselineRun ? baselineRun.id.replace(/^vault-[a-z0-9_]+-/i, '') : null;
+  const rtMetric = isP90 ? 'P90' : 'P95';
+  const curRunRt = getRunRt(run);
+  const validBases = [
+    ...(baselineRun && getRunRt(baselineRun) > 0 ? [baselineRun] : []),
+    ...extraBaselines.filter((b) => b.id !== baselineRun?.id && getRunRt(b) > 0),
+  ];
+  const primaryValidBase = validBases[0] || null;
+  const cleanBaseId = primaryValidBase ? primaryValidBase.id.replace(/^vault-[a-z0-9_]+-/i, '') : null;
 
   const breachSummaryPhrase = (() => {
     const parts: string[] = [];
@@ -155,24 +165,22 @@ export function synthesizeExecutiveSummary(
   const cleanEndpointName = (ep: string) => ep.replace(/\s*\(\s*\)\s*$/g, '').trim();
 
   const p95CompPhrase = (() => {
-    const curP95 = fmtExecMs(run.summary.p95ResponseTimeMs);
-    if (!baselineRun || baselineRun.summary.p95ResponseTimeMs <= 0) {
+    const curP95 = fmtExecMs(curRunRt);
+    if (validBases.length === 0) {
       return `overall **${rtMetric}** sat at **${curP95} ms**${breachSummaryPhrase}`;
     }
-    const allBases = [baselineRun, ...extraBaselines.filter((b) => b.id !== baselineRun.id && b.summary.p95ResponseTimeMs > 0)];
-    if (allBases.length > 1) {
-      const comps = allBases.map((b) => {
+    if (validBases.length > 1) {
+      const comps = validBases.map((b) => {
         const bId = b.id.replace(/^vault-[a-z0-9_]+-/i, '');
-        const pct = ((run.summary.p95ResponseTimeMs - b.summary.p95ResponseTimeMs) / b.summary.p95ResponseTimeMs) * 100;
+        const bRt = getRunRt(b);
+        const pct = ((curRunRt - bRt) / bRt) * 100;
         const sign = pct > 0 ? '+' : '';
-        return `**${sign}${pct.toFixed(1)}%** vs **#${bId}** (**${fmtExecMs(b.summary.p95ResponseTimeMs)} ms**)`;
+        return `**${sign}${pct.toFixed(1)}%** vs **#${bId}** (**${fmtExecMs(bRt)} ms**)`;
       });
       return `overall **${rtMetric}** sat at **${curP95} ms** (${comps.join(', ')})${breachSummaryPhrase}`;
     }
-    const diffPct =
-      ((run.summary.p95ResponseTimeMs - baselineRun.summary.p95ResponseTimeMs) /
-        baselineRun.summary.p95ResponseTimeMs) *
-      100;
+    const baseRt = getRunRt(primaryValidBase!);
+    const diffPct = ((curRunRt - baseRt) / baseRt) * 100;
     const sign = diffPct > 0 ? '+' : '';
     const qualifier =
       diffPct <= -5
@@ -184,7 +192,7 @@ export function synthesizeExecutiveSummary(
         : diffPct > 0
         ? 'slightly up on'
         : 'slightly faster than';
-    return `overall **${rtMetric}** sat at **${curP95} ms** — ${qualifier} baseline **#${cleanBaseId}** (**${fmtExecMs(baselineRun.summary.p95ResponseTimeMs)} ms**, **${sign}${diffPct.toFixed(1)}%**)${breachSummaryPhrase}`;
+    return `overall **${rtMetric}** sat at **${curP95} ms** — ${qualifier} baseline **#${cleanBaseId}** (**${fmtExecMs(baseRt)} ms**, **${sign}${diffPct.toFixed(1)}%**)${breachSummaryPhrase}`;
   })();
 
   const scopeSuffix =
@@ -193,10 +201,8 @@ export function synthesizeExecutiveSummary(
       : '';
 
   const baseDiffPct =
-    baselineRun && baselineRun.summary.p95ResponseTimeMs > 0
-      ? ((run.summary.p95ResponseTimeMs - baselineRun.summary.p95ResponseTimeMs) /
-          baselineRun.summary.p95ResponseTimeMs) *
-        100
+    primaryValidBase && getRunRt(primaryValidBase) > 0
+      ? ((curRunRt - getRunRt(primaryValidBase)) / getRunRt(primaryValidBase)) * 100
       : 0;
 
   const blufLead =
@@ -206,7 +212,11 @@ export function synthesizeExecutiveSummary(
       ? `The **${testTitle}** run on **${runDate}** completed with a few latency or error watch items (**${overallStatus}**, **Apdex ${apdex.score.toFixed(2)} — ${apdex.rating}**).`
       : `The **${testTitle}** run on **${runDate}** held up cleanly (**${overallStatus}**, **Apdex ${apdex.score.toFixed(2)} — ${apdex.rating}**).`;
 
-  const paragraph1 = `${blufLead} Across **${run.summary.peakVUs.toLocaleString()} VUs** for **${run.durationMinutes} minutes**${scopeSuffix}, the system handled **${run.summary.totalRequests.toLocaleString()} requests** at **${run.summary.avgThroughputRps.toFixed(2)} TPS** with **${run.summary.errorRatePct.toFixed(2)}% errors**, and ${p95CompPhrase}.`;
+  const workloadLead =
+    run.summary.peakVUs > 0
+      ? `Across **${run.summary.peakVUs.toLocaleString()} VUs** for **${run.durationMinutes} minutes**${scopeSuffix}`
+      : `Over **${run.durationMinutes} minutes**${scopeSuffix}`;
+  const paragraph1 = `${blufLead} ${workloadLead}, the system handled **${run.summary.totalRequests.toLocaleString()} requests** at **${run.summary.avgThroughputRps.toFixed(2)} TPS** with **${run.summary.errorRatePct.toFixed(2)}% errors**, and ${p95CompPhrase}.`;
 
   // Build AI-parity nested bullet sections
   const paragraphs: string[] = [paragraph1];
@@ -441,7 +451,9 @@ export function synthesizeExecutiveSummary(
   }
 
   nextSteps.push(
-    `Re-run the **${testTitle}** test under the same **${run.summary.peakVUs.toLocaleString()} virtual users** workload for **${run.durationMinutes} minutes** after any changes to verify latency and error stability.`
+    run.summary.peakVUs > 0
+      ? `Re-run the **${testTitle}** test under the same **${run.summary.peakVUs.toLocaleString()} virtual users** workload for **${run.durationMinutes} minutes** after any changes to verify latency and error stability.`
+      : `Re-run the **${testTitle}** test for **${run.durationMinutes} minutes** after any changes to verify latency and error stability.`
   );
 
   return {

@@ -178,10 +178,10 @@ export const GLOSSARY_ENTRIES: GlossaryEntry[] = [
   {
     catId: 'DELTA',
     category: 'Baseline & Error Analysis',
-    term: 'Canonical JMeter Schema & Pre-Aggregated Vault',
+    term: 'Canonical Performance Schema & Pre-Aggregated Vault',
     formula: 'performance_history + agg_* summary tables in DuckDB',
     interpretation:
-      'Unified schema standardizing external tool results (JMeter, NeoLoad) into canonical columns with pre-aggregated summary tables created at registration for sub-second dashboard queries.',
+      'Unified schema standardizing external tool results (JMeter, NeoLoad, k6, LoadRunner, Gatling, Locust, and custom CSVs) into canonical columns with pre-aggregated summary tables created at registration for sub-second dashboard queries.',
   },
 ];
 

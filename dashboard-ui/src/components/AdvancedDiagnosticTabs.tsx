@@ -316,6 +316,11 @@ export const AppLatencyBreakdownCard: React.FC<{
           </div>
         ))}
       </div>
+      {appData.avgTotalMs > 0 && appData.avgConnectMs === 0 && appData.avgTtfbMs === 0 && (
+        <div className="border-b border-[#F59E0B]/25 bg-[#F59E0B]/5 px-4 py-1.5 text-[11px] text-[#FCD34D]">
+          Connect and Server Wait (TTFB) telemetry were not captured by this source tool — 100% of elapsed response time is attributed to Content Download.
+        </div>
+      )}
 
       {/* Shared Legend Strip for Side-by-Side */}
       {hasBaselines && (
@@ -643,6 +648,11 @@ export const AppScalabilityCard: React.FC<{
           </div>
         ))}
       </div>
+      {appData.peakVus === 0 && (
+        <div className="border-b border-[#F59E0B]/25 bg-[#F59E0B]/5 px-4 py-1.5 text-[11px] text-[#FCD34D]">
+          Virtual User concurrency was not reported by this source tool — switch the X-Axis to <strong>Elapsed Time</strong> to inspect throughput vs. latency over time.
+        </div>
+      )}
 
       {hasBaselines && (
         <div className="flex flex-wrap items-center gap-4 border-b border-[#1F2937]/70 bg-[#0B0F19]/25 px-4 py-1.5 text-[10.5px] text-[#D1D5DB]">
@@ -1935,6 +1945,11 @@ export const AppNetworkPayloadCard: React.FC<{
           </div>
         ))}
       </div>
+      {appData.totalRxMb === 0 && appData.totalTxMb === 0 && (
+        <div className="border-b border-[#F59E0B]/25 bg-[#F59E0B]/5 px-4 py-1.5 text-[11px] text-[#FCD34D]">
+          Network byte telemetry (<code className="text-[#FDE68A]">bytes</code> / <code className="text-[#FDE68A]">sentBytes</code>) was not recorded in this source result file.
+        </div>
+      )}
 
       {hasBaselines && (
         <div className="flex flex-wrap items-center gap-4 border-b border-[#1F2937]/70 bg-[#0B0F19]/25 px-4 py-1.5 text-[10.5px] text-[#D1D5DB]">

@@ -71,6 +71,7 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
     sources.defaultToolType || profiles[0]?.id || 'jmeter'
   );
   const [newName, setNewName] = useState('');
+  const [addErr, setAddErr] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [inspectErr, setInspectErr] = useState<string | null>(null);
   const [inspectResult, setInspectResult] = useState<{
@@ -106,14 +107,25 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
 
   const handleAddCustomProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    setAddErr(null);
     const trimmed = newName.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      setAddErr('Please enter a profile name.');
+      return;
+    }
     const slug = trimmed
       .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/[^a-z0-9_]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 32);
-    if (!slug || profiles.some((p) => p.id === slug)) return;
+    if (!slug) {
+      setAddErr('Profile name must contain at least one letter or digit.');
+      return;
+    }
+    if (profiles.some((p) => p.id === slug)) {
+      setAddErr(`A profile with id "${slug}" already exists.`);
+      return;
+    }
     const created: ToolSourceProfile = {
       id: slug,
       name: trimmed,
@@ -135,6 +147,84 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
     setNewName('');
   };
 
+  const handleResetBuiltIn = (id: string) => {
+    const defaults: Record<string, Partial<ToolSourceProfile>> = {
+      jmeter: {
+        name: 'Apache JMeter',
+        parserMode: 'wide-csv',
+        latencyUnit: 'ms',
+        delimiter: 'auto',
+        fileExtensions: ['.csv', '.jtl'],
+        mapping: {
+          timestamp: 'timeStamp', elapsed: 'elapsed', label: 'label', responseCode: 'responseCode',
+          responseMessage: 'responseMessage', threadName: 'threadName', dataType: 'dataType',
+          success: 'success', failureMessage: 'failureMessage', bytes: 'bytes', sentBytes: 'sentBytes',
+          grpThreads: 'grpThreads', allThreads: 'allThreads', URL: 'URL', Latency: 'Latency',
+          IdleTime: 'IdleTime', Connect: 'Connect',
+        },
+      },
+      neoload: {
+        name: 'Tricentis NeoLoad',
+        parserMode: 'wide-csv',
+        latencyUnit: 'ms',
+        delimiter: 'auto',
+        fileExtensions: ['.csv'],
+        mapping: {
+          timestamp: 'Time', elapsed: 'Response time', label: 'Element', success: 'Success',
+          threadName: 'Virtual User ID', userPath: 'User Path', population: 'Population',
+          responseCode: 'Response code', URL: 'URL',
+        },
+      },
+      k6: {
+        name: 'Grafana k6',
+        parserMode: 'k6-csv',
+        latencyUnit: 'ms',
+        delimiter: ',',
+        fileExtensions: ['.csv'],
+        mapping: {
+          timestamp: 'timestamp', elapsed: 'metric_value', label: 'name', success: 'expected_response',
+          responseCode: 'status', userPath: 'scenario', URL: 'url', failureMessage: 'error',
+        },
+      },
+      loadrunner: {
+        name: 'OpenText LoadRunner',
+        parserMode: 'wide-csv',
+        latencyUnit: 's',
+        delimiter: 'auto',
+        fileExtensions: ['.csv'],
+        mapping: {
+          timestamp: 'Time', elapsed: 'Response Time', label: 'Transaction Name', success: 'Status',
+          threadName: 'Vuser ID', userPath: 'Script Name', responseCode: 'HTTP Status', bytes: 'Bytes Received',
+        },
+      },
+      gatling: {
+        name: 'Gatling',
+        parserMode: 'gatling-log',
+        latencyUnit: 'ms',
+        delimiter: '\t',
+        fileExtensions: ['.log', '.tsv', '.csv'],
+        mapping: {
+          timestamp: 'startTimestamp', elapsed: 'endTimestamp', label: 'requestName',
+          success: 'status', userPath: 'group', failureMessage: 'errorMessage',
+        },
+      },
+      locust: {
+        name: 'Locust',
+        parserMode: 'wide-csv',
+        latencyUnit: 'ms',
+        delimiter: ',',
+        fileExtensions: ['.csv'],
+        mapping: {
+          timestamp: 'timestamp', elapsed: 'response_time', label: 'name', success: 'success',
+          responseCode: 'status_code', bytes: 'response_length', allThreads: 'user_count',
+          userPath: 'method', failureMessage: 'exception',
+        },
+      },
+    };
+    const preset = defaults[id];
+    if (preset) updateProfile(id, preset);
+  };
+
   const handleDeleteProfile = (id: string) => {
     const next = profiles.filter((p) => p.id !== id);
     const nextDefault =
@@ -150,15 +240,21 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/sources/inspect', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 140) || 'Unexpected non-JSON response'}`);
+      }
+      if (!res.ok || !data.ok) throw new Error(String(data.error || `HTTP ${res.status}`));
       setInspectResult({
-        fileName: data.fileName || file.name,
-        headers: Array.isArray(data.headers) ? data.headers : [],
-        sampleRows: Array.isArray(data.sampleRows) ? data.sampleRows : [],
-        detectedDelimiter: data.detectedDelimiter || ',',
-        detectedProfileId: data.detectedProfileId || 'jmeter',
-        confidence: data.confidence || 'low',
+        fileName: String(data.fileName || file.name),
+        headers: Array.isArray(data.headers) ? (data.headers as string[]) : [],
+        sampleRows: Array.isArray(data.sampleRows) ? (data.sampleRows as Array<Record<string, string>>) : [],
+        detectedDelimiter: String(data.detectedDelimiter || ','),
+        detectedProfileId: String(data.detectedProfileId || 'jmeter'),
+        confidence: (data.confidence === 'high' || data.confidence === 'medium' ? data.confidence : 'low'),
       });
     } catch (err: unknown) {
       setInspectErr(err instanceof Error ? err.message : 'Failed to inspect sample file.');
@@ -323,10 +419,14 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
             <input
               type="text"
               value={newName}
-              onChange={(e) => setNewName(e.target.value)}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                if (addErr) setAddErr(null);
+              }}
               placeholder="New custom profile (e.g. Artillery)"
               className="w-full rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
             />
+            {addErr && <p className="text-[10.5px] text-[#FCA5A5]">{addErr}</p>}
             <button
               type="submit"
               disabled={!newName.trim()}
@@ -351,7 +451,15 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
                 </div>
                 <p className="mt-0.5 text-[11px] text-[#9CA3AF]">{activeProfile.description}</p>
               </div>
-              {!activeProfile.builtIn && (
+              {activeProfile.builtIn ? (
+                <button
+                  type="button"
+                  onClick={() => handleResetBuiltIn(activeProfile.id)}
+                  className="inline-flex items-center gap-1 rounded border border-[#374151] bg-[#0B0F19] px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:border-[#06B6D4] hover:text-[#22D3EE]"
+                >
+                  Reset to Defaults
+                </button>
+              ) : (
                 <button
                   type="button"
                   onClick={() => handleDeleteProfile(activeProfile.id)}
@@ -362,6 +470,38 @@ export const DataSourcesSettingsPanel: React.FC<DataSourcesSettingsPanelProps> =
                 </button>
               )}
             </div>
+
+            {!activeProfile.builtIn && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">Description</label>
+                  <input
+                    type="text"
+                    value={activeProfile.description || ''}
+                    onChange={(e) => updateProfile(activeProfile.id, { description: e.target.value })}
+                    placeholder="Short description of this tool's CSV format"
+                    className="w-full rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">File Extensions (comma-separated)</label>
+                  <input
+                    type="text"
+                    value={(activeProfile.fileExtensions || ['.csv']).join(', ')}
+                    onChange={(e) =>
+                      updateProfile(activeProfile.id, {
+                        fileExtensions: e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder=".csv, .tsv"
+                    className="w-full rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 font-mono text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Parser Settings */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">

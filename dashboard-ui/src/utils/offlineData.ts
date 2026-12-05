@@ -543,6 +543,9 @@ export interface OfflineReportPayload {
   version: 1;
   exportedAt: string;
   theme: 'dark' | 'light';
+  themePreset?: string;
+  darkThemePreset?: string;
+  lightThemePreset?: string;
   selectedRunId: string;
   baselineRunIds: string[];
   runs: PerformanceTestRun[];

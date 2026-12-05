@@ -573,8 +573,33 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
             const tx = labelBlockW + ti * (singleTrackW + trackGap);
             const ceil = trackCeilings[ti] || 1;
             const ticks = [0, 0.25, 0.5, 0.75, 1];
+            const showTrackSla = showSlaLine && slaP95Ms > 0 && tr.unit === 'ms' && slaP95Ms <= ceil;
+            const slaX = tx + (slaP95Ms / ceil) * innerBarW;
             return (
               <g key={`axis-${tr.key}`}>
+                {showTrackSla && (
+                  <g>
+                    <line
+                      x1={slaX}
+                      y1={headerH}
+                      x2={slaX}
+                      y2={headerH + bodyH}
+                      stroke="#EF4444"
+                      strokeWidth={1.25}
+                      strokeDasharray="4 4"
+                    />
+                    <text
+                      x={slaX + 3}
+                      y={headerH + 11}
+                      fill="#EF4444"
+                      fontSize={9}
+                      fontWeight={600}
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      SLA {slaP95Ms}ms
+                    </text>
+                  </g>
+                )}
                 {ticks.map((frac, k) => (
                   <text
                     key={k}
@@ -702,12 +727,26 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
               rows: xOrder.map((xk) => rowsByX.get(xk)!),
             };
           });
+          let combinedMaxVal = globalBandMax;
+          if (result.mode === 'stacked-bar') {
+            combinedMaxVal = 1;
+            for (const p of mergedPanels) {
+              for (const r of p.rows) {
+                let rowSum = 0;
+                for (const cs of combinedSeries) {
+                  const v = Number(r[cs.key]);
+                  if (Number.isFinite(v) && v > 0) rowSum += v;
+                }
+                if (rowSum > combinedMaxVal) combinedMaxVal = rowSum;
+              }
+            }
+          }
           return [
             {
               bandKey: 'combined',
               bandLabel: bands.map((b) => b.bandLabel).join(' + '),
               unit: bands[0].unit,
-              maxVal: globalBandMax,
+              maxVal: combinedMaxVal,
               panels: mergedPanels,
             },
           ];
@@ -730,7 +769,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
           </div>
         )}
         {effectiveBands.map((band, bandIdx) => {
-          const shareAcrossBands = axisScale === 'shared' && (result.isFacetBands || allBandsSameUnit);
+          const shareAcrossBands = !isCombined && axisScale === 'shared' && (result.isFacetBands || allBandsSameUnit);
           const bandCeil = shareAcrossBands
             ? Math.max(1, Math.ceil(globalBandMax * 1.12))
             : Math.max(1, Math.ceil((band.maxVal || 1) * 1.12));
@@ -983,7 +1022,12 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
         }
       >
         {panels.map((panel, idx) => {
-          const showY = idx === 0;
+          const isIndependent = axisScale === 'independent';
+          const showY = idx === 0 || isIndependent;
+          const panelMaxY = isIndependent
+            ? Math.max(1, ...panel.points.map((pt) => Number(pt.y) || 0))
+            : maxY;
+          const panelCeilY = isIndependent ? Math.max(1, Math.ceil(panelMaxY * 1.12)) : ceilY;
           return (
             <div
               key={panel.panelKey}
@@ -1009,7 +1053,7 @@ export const StudioChartCard: React.FC<StudioChartCardProps> = ({
                       type="number"
                       dataKey="y"
                       name={yLabel}
-                      domain={[0, ceilY]}
+                      domain={[0, panelCeilY]}
                       hide={!showY}
                       width={56}
                       tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}

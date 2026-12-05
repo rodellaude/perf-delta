@@ -35,6 +35,12 @@ import {
   SavedDiagnosticChart,
   readOfflineReportPayload,
 } from './utils/offlineData';
+import {
+  DarkThemePresetId,
+  LightThemePresetId,
+  normalizeDarkThemePreset,
+  normalizeLightThemePreset,
+} from './utils/themes';
 
 const ErrorsDiagnosticsView = lazy(() =>
   import('./components/ErrorsDiagnosticsView').then((m) => ({ default: m.ErrorsDiagnosticsView }))
@@ -228,6 +234,7 @@ const SHAREABLE_TABS: DashboardTab[] = [
   'compare',
   'trends',
   'errors',
+  'custom-charts',
   'glossary',
 ];
 
@@ -359,6 +366,33 @@ export const App: React.FC = () => {
     }
     return 'dark';
   });
+  const [darkThemePreset, setDarkThemePreset] = useState<DarkThemePresetId>(() => {
+    if (offlineData?.darkThemePreset) return normalizeDarkThemePreset(offlineData.darkThemePreset);
+    if (offlineData?.theme === 'dark' && offlineData?.themePreset) {
+      return normalizeDarkThemePreset(offlineData.themePreset);
+    }
+    try {
+      const saved = window.localStorage.getItem('perf-delta-ui-dark-preset');
+      if (saved) return normalizeDarkThemePreset(saved);
+    } catch {
+      // ignore storage errors
+    }
+    return 'cyber-slate';
+  });
+  const [lightThemePreset, setLightThemePreset] = useState<LightThemePresetId>(() => {
+    if (offlineData?.lightThemePreset) return normalizeLightThemePreset(offlineData.lightThemePreset);
+    if (offlineData?.theme === 'light' && offlineData?.themePreset) {
+      return normalizeLightThemePreset(offlineData.themePreset);
+    }
+    try {
+      const saved = window.localStorage.getItem('perf-delta-ui-light-preset');
+      if (saved) return normalizeLightThemePreset(saved);
+    } catch {
+      // ignore storage errors
+    }
+    return 'soft-slate';
+  });
+  const activeThemePreset = theme === 'dark' ? darkThemePreset : lightThemePreset;
 
   const [drilldownEndpoint, setDrilldownEndpoint] = useState<EndpointMetric | null>(null);
   const [customCharts, setCustomCharts] = useState<SavedDiagnosticChart[]>(
@@ -375,12 +409,15 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('data-theme-preset', activeThemePreset);
     try {
       window.localStorage.setItem('perf-delta-ui-theme', theme);
+      window.localStorage.setItem('perf-delta-ui-dark-preset', darkThemePreset);
+      window.localStorage.setItem('perf-delta-ui-light-preset', lightThemePreset);
     } catch {
       // ignore storage errors
     }
-  }, [theme]);
+  }, [theme, activeThemePreset, darkThemePreset, lightThemePreset]);
 
   useEffect(() => {
     try {
@@ -496,6 +533,14 @@ export const App: React.FC = () => {
           setIsAdmin(Boolean(data.authenticated));
           setAdminUsername(data.username || null);
           setSetupRequired(Boolean(data.setupRequired));
+          if (data.themes) {
+            if (data.themes.darkTheme) {
+              setDarkThemePreset(normalizeDarkThemePreset(data.themes.darkTheme));
+            }
+            if (data.themes.lightTheme) {
+              setLightThemePreset(normalizeLightThemePreset(data.themes.lightTheme));
+            }
+          }
         }
       } catch {
         // Default to Read-Only Viewer if API is unavailable
@@ -520,7 +565,8 @@ export const App: React.FC = () => {
       activeTab === 'database' ||
       activeTab === 'register' ||
       activeTab === 'diagnostics' ||
-      activeTab === 'chart-studio'
+      activeTab === 'chart-studio' ||
+      (activeTab === 'custom-charts' && !showCustomChartsInReport)
     ) {
       setActiveTab('overview');
     }
@@ -847,38 +893,52 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteCustomChart = async (chartId: string) => {
-    const res = await fetch(`/api/diagnostic-charts/${encodeURIComponent(chartId)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      setCustomCharts((prev) => prev.filter((c) => c.chartId !== chartId));
-      setEditingStudioChart((cur) => (cur?.chartId === chartId ? null : cur));
+    try {
+      const res = await fetch(`/api/diagnostic-charts/${encodeURIComponent(chartId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        setCustomCharts((prev) => prev.filter((c) => c.chartId !== chartId));
+        setEditingStudioChart((cur) => (cur?.chartId === chartId ? null : cur));
+      }
+    } catch {
+      // ignore network error; chart remains in list
     }
   };
 
   const handleRenameCustomChart = async (chartId: string, nextTitle: string) => {
-    const res = await fetch(`/api/diagnostic-charts/${encodeURIComponent(chartId)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: nextTitle }),
-    });
-    if (res.ok) {
-      setCustomCharts((prev) =>
-        prev.map((c) => (c.chartId === chartId ? { ...c, title: nextTitle } : c))
-      );
+    try {
+      const res = await fetch(`/api/diagnostic-charts/${encodeURIComponent(chartId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: nextTitle }),
+      });
+      if (res.ok) {
+        setCustomCharts((prev) =>
+          prev.map((c) => (c.chartId === chartId ? { ...c, title: nextTitle } : c))
+        );
+      }
+    } catch {
+      // ignore network error
     }
   };
 
   const handleReorderCustomCharts = async (chartIds: string[]) => {
+    const previous = customCharts;
     setCustomCharts((prev) => {
       const byId = new Map(prev.map((c) => [c.chartId, c]));
       return chartIds.map((id) => byId.get(id)).filter((c): c is SavedDiagnosticChart => Boolean(c));
     });
-    await fetch('/api/diagnostic-charts/reorder', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runId: rawSelectedRun.id, chartIds }),
-    });
+    try {
+      const res = await fetch('/api/diagnostic-charts/reorder', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: rawSelectedRun.id, chartIds }),
+      });
+      if (!res.ok) setCustomCharts(previous);
+    } catch {
+      setCustomCharts(previous);
+    }
   };
 
   const handleUpdateChartObservation = (
@@ -912,6 +972,9 @@ export const App: React.FC = () => {
       visibleSeries,
       scopeLabel,
       theme,
+      themePreset: activeThemePreset,
+      darkThemePreset,
+      lightThemePreset,
       aiSummary: activeAiSummary,
       rawErrorDetails: rawSelectedRun.errorDetails,
       diagnostics: diagnosticsForExport,
@@ -931,6 +994,8 @@ export const App: React.FC = () => {
         onExportReport={handleExportReport}
         vaultCount={vaultCount}
         theme={theme}
+        darkThemePreset={darkThemePreset}
+        lightThemePreset={lightThemePreset}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         isAdmin={isAdmin}
         adminUsername={adminUsername}
@@ -1035,6 +1100,7 @@ export const App: React.FC = () => {
           )}
 
           {/* TAB 1: OVERVIEW */}
+          <ErrorBoundary resetKey={`${activeTab}|${selectedRunId}`}>
           {activeTab === 'overview' && (
             <>
               <ExecutiveSummaryBanner
@@ -1259,7 +1325,6 @@ export const App: React.FC = () => {
           )}
 
           {/* LAZY SECONDARY & ADMIN TABS */}
-          <ErrorBoundary resetKey={`${activeTab}|${rawSelectedRun.id}`}>
           <Suspense
             fallback={
               <div className="flex items-center justify-center gap-2 rounded-lg border border-[#1F2937] bg-[#111827] py-16 text-xs text-[#9CA3AF]">
@@ -1381,7 +1446,15 @@ export const App: React.FC = () => {
             {activeTab === 'settings' && isAdmin && (
               <SettingsView
                 vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
-                onSettingsSaved={() => loadVaultRuns(true)}
+                onSettingsSaved={async (updatedThemes) => {
+                  if (updatedThemes?.darkTheme) {
+                    setDarkThemePreset(normalizeDarkThemePreset(updatedThemes.darkTheme));
+                  }
+                  if (updatedThemes?.lightTheme) {
+                    setLightThemePreset(normalizeLightThemePreset(updatedThemes.lightTheme));
+                  }
+                  await loadVaultRuns(true);
+                }}
                 onOpenRegisterView={() => setActiveTab('register')}
               />
             )}
@@ -1390,19 +1463,21 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      <Suspense fallback={null}>
-        {drilldownEndpoint && (
-          <TransactionDrilldownDrawer
-            endpoint={drilldownEndpoint}
-            run={selectedRun}
-            baselineRuns={baselineRuns}
-            rawErrorDetails={rawSelectedRun.errorDetails}
-            theme={theme}
-            onClose={() => setDrilldownEndpoint(null)}
-            offlineMode={isOffline}
-          />
-        )}
-      </Suspense>
+      <ErrorBoundary resetKey={drilldownEndpoint?.endpoint || 'drawer'}>
+        <Suspense fallback={null}>
+          {drilldownEndpoint && (
+            <TransactionDrilldownDrawer
+              endpoint={drilldownEndpoint}
+              run={selectedRun}
+              baselineRuns={baselineRuns}
+              rawErrorDetails={rawSelectedRun.errorDetails}
+              theme={theme}
+              onClose={() => setDrilldownEndpoint(null)}
+              offlineMode={isOffline}
+            />
+          )}
+        </Suspense>
+      </ErrorBoundary>
 
       <LoginModal
         open={loginModalOpen}

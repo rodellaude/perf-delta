@@ -3,7 +3,9 @@
 params:
   project: ""
   version: v2.0
-  report_theme: cyber-slate
+  report_theme: soft-slate
+  dark_theme: midnight-indigo
+  light_theme: warm-stone
 rmd_template: .engine/dashboard.Rmd
 output_dir: Reports
 database_path: Data/Performance_Vault.db
@@ -28,48 +30,94 @@ workload_profile:
   ramp_up: ""
   steady_state: ""
   ramp_down: ""
-ai_prompt_template: |
-  Write a punchy, plain-English executive summary of this performance test for project stakeholders and engineering leads.
+ai_prompt_template: >
+  Write a punchy, plain-English executive summary of this performance test for project stakeholders and engineering
+  leads.
+
 
   Tone & Style Rules (CRITICAL):
-  - Sound like a real senior performance engineer writing a crisp Slack/email update to a delivery lead — NEVER sound like a formal AI report.
-  - Use plain, everyday British English (e.g. optimised, prioritised, analysed, behaviour). Avoid stiff corporate/AI clichés ("modest increase", "broadly stable", "notable", "demonstrates", "robust", "it is worth noting", "overall, the system").
-  - Bottom Line Up Front (BLUF): Sentence 1 MUST give the plain-English verdict immediately (e.g. whether the system handled the load well, held steady, or hit problems) before listing numbers.
-  - Keep sentences short and scannable. Bold key numbers, journey/transaction names, HTTP error codes, and verdicts inline (e.g. **289 VUs**, **90 minutes**, **2.32 TPS**, **2,250 ms**, **0.01% errors**).
-  - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **3,000 ms**). Never write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
-  - Write duration naturally (e.g. "for **90 minutes**" or "across a **90-minute** run" — NEVER "over a 90 minutes duration").
-  - If SLA status is **INFO** with **0 breaches** while the slowest transaction exceeds its target, state plainly that the target is advisory in this run so there is no apparent contradiction.
+
+  - Sound like a real senior performance engineer writing a crisp Slack/email update to a delivery lead — NEVER sound
+  like a formal AI report.
+
+  - Use plain, everyday British English (e.g. optimised, prioritised, analysed, behaviour). Avoid stiff corporate/AI
+  clichés ("modest increase", "broadly stable", "notable", "demonstrates", "robust", "it is worth noting", "overall, the
+  system").
+
+  - Bottom Line Up Front (BLUF): Sentence 1 MUST give the plain-English verdict immediately (e.g. whether the system
+  handled the load well, held steady, or hit problems) before listing numbers.
+
+  - Keep sentences short and scannable. Bold key numbers, journey/transaction names, HTTP error codes, and verdicts
+  inline (e.g. **289 VUs**, **90 minutes**, **2.32 TPS**, **2,250 ms**, **0.01% errors**).
+
+  - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **3,000 ms**). Never
+  write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
+
+  - Write duration naturally (e.g. "for **90 minutes**" or "across a **90-minute** run" — NEVER "over a 90 minutes
+  duration").
+
+  - If SLA status is **INFO** with **0 breaches** while the slowest transaction exceeds its target, state plainly that
+  the target is advisory in this run so there is no apparent contradiction.
+
   - STRICT RULE: Use ONLY the exact numbers provided below. Never invent metrics, baseline deltas, or root causes.
+
   - STRICT RULE: OMIT any empty category heading completely. Never write placeholders like "None" or "N/A".
 
+
   Test Results:
+
   Application   : {app_names} ({env})
+
   Test Type     : {test_type}
+
   Run Date      : {run_date}
+
   Workload      : {vu_actual} virtual users for {duration_minutes} minutes ({total_requests} total requests)
+
   Throughput    : {throughput} TPS
+
   Error Rate    : {error_rate}%
+
   {rt_metric} Latency : {latency} ms ({baseline_comp})
+
   Apdex Score   : {apdex_score} ({apdex_rating})
-  SLA Verdict   : {overall_status} ({breach_cnt} breached transactions — slowest: {worst_label} at {worst_rt} ms vs {worst_sla} ms target)
+
+  SLA Verdict   : {overall_status} ({breach_cnt} breached transactions — slowest: {worst_label} at {worst_rt} ms vs
+  {worst_sla} ms target)
+
 
   Pre-Classified User Journey Breakdown (vs Baseline #{baseline_run_id}):
+
   {journey_breakdown}
 
+
   SLA Breaches Breakdown:
+
   {sla_breaches_breakdown}
 
+
   Notable Transaction-Level Movers (>= 10% shift vs Baseline):
+
   {transaction_highlights}
 
+
   Error Breakdown:
+
   {error_breakdown}
+
 
   Structure (follow this exact layout with NO preamble):
 
-  PARAGRAPH 1: 2 short, punchy sentences. Sentence 1 gives the clear human takeaway for the **{test_type}** run on **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the scale and headline numbers (**{vu_actual} VUs** for **{duration_minutes} minutes**, **{total_requests} requests** at **{throughput} TPS**, **{error_rate}% errors**, and **{rt_metric}** at **{latency} ms** vs baseline **#{baseline_run_id}**).
 
-  Followed by a blank line and ONLY the applicable top-level bullets below (use 2-space indented `  - ` sub-bullets; OMIT any heading with zero items):
+  PARAGRAPH 1: 2 short, punchy sentences. Sentence 1 gives the clear human takeaway for the **{test_type}** run on
+  **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the scale and headline numbers
+  (**{vu_actual} VUs** for **{duration_minutes} minutes**, **{total_requests} requests** at **{throughput} TPS**,
+  **{error_rate}% errors**, and **{rt_metric}** at **{latency} ms** vs baseline **#{baseline_run_id}**).
+
+
+  Followed by a blank line and ONLY the applicable top-level bullets below (use 2-space indented `  - ` sub-bullets;
+  OMIT any heading with zero items):
+
 
   - **What Improved:**
     - Call out the biggest speedups from `IMPROVED JOURNEYS` and standout transaction gains in plain English (omit this heading completely if nothing improved).
@@ -82,9 +130,15 @@ ai_prompt_template: |
     - One crisp, plain-English line summarising failing endpoints, HTTP codes, and counts (or stating **0 errors** across all requests).
 
   Next steps:
-  - Start with an action verb (e.g. "Check...", "Profile..."): Name the top regressed journey, slow outlier, or failing endpoint to look into first.
-  - Start with "Review...": Suggest checking server/APM metrics or application logs to confirm what drove the latency shifts or errors (never guess a root cause).
-  - Start with "Re-run...": Suggest re-running the **{test_type}** test (**{vu_actual} VUs**, **{duration_minutes} minutes**) after any fixes to confirm the numbers hold.
+
+  - Start with an action verb (e.g. "Check...", "Profile..."): Name the top regressed journey, slow outlier, or failing
+  endpoint to look into first.
+
+  - Start with "Review...": Suggest checking server/APM metrics or application logs to confirm what drove the latency
+  shifts or errors (never guess a root cause).
+
+  - Start with "Re-run...": Suggest re-running the **{test_type}** test (**{vu_actual} VUs**, **{duration_minutes}
+  minutes**) after any fixes to confirm the numbers hold.
 label_inclusions:
   - UJ
 label_exclusions:
@@ -125,5 +179,161 @@ tool_mappings:
     threadName: Virtual User ID
     userPath: User Path
     population: Population
+    responseCode: Response code
+    URL: URL
+  k6:
+    timestamp: timestamp
+    elapsed: metric_value
+    label: name
+    success: expected_response
+    responseCode: status
+    userPath: scenario
+    URL: url
+    failureMessage: error
+  loadrunner:
+    timestamp: Time
+    elapsed: Response Time
+    label: Transaction Name
+    success: Status
+    threadName: Vuser ID
+    userPath: Script Name
+    responseCode: HTTP Status
+    bytes: Bytes Received
+  gatling:
+    timestamp: startTimestamp
+    elapsed: responseTime
+    label: requestName
+    success: status
+    userPath: group
+    failureMessage: errorMessage
+  locust:
+    timestamp: timestamp
+    elapsed: response_time
+    label: name
+    success: success
+    responseCode: status_code
+    bytes: response_length
+    allThreads: user_count
+    userPath: method
+    failureMessage: exception
 bin_size: 60
 user_action_filter: .*
+tool_profiles:
+  jmeter:
+    name: Apache JMeter
+    parserMode: wide-csv
+    latencyUnit: ms
+    delimiter: auto
+    fileExtensions:
+      - .csv
+      - .jtl
+    description: Standard JMeter CSV / JTL listener output (timeStamp, elapsed, label, Latency, Connect, allThreads).
+    mapping:
+      timestamp: timeStamp
+      elapsed: elapsed
+      label: label
+      responseCode: responseCode
+      responseMessage: responseMessage
+      threadName: threadName
+      dataType: dataType
+      success: success
+      failureMessage: failureMessage
+      bytes: bytes
+      sentBytes: sentBytes
+      grpThreads: grpThreads
+      allThreads: allThreads
+      URL: URL
+      Latency: Latency
+      IdleTime: IdleTime
+      Connect: Connect
+  neoload:
+    name: Tricentis NeoLoad
+    parserMode: wide-csv
+    latencyUnit: ms
+    delimiter: auto
+    fileExtensions:
+      - .csv
+    description: NeoLoad raw results CSV export (Time, Response time, Element, User Path, Virtual User ID).
+    mapping:
+      timestamp: Time
+      elapsed: Response time
+      label: Element
+      success: Success
+      threadName: Virtual User ID
+      userPath: User Path
+      population: Population
+      responseCode: Response code
+      URL: URL
+  k6:
+    name: Grafana k6
+    parserMode: k6-csv
+    latencyUnit: ms
+    delimiter: ","
+    fileExtensions:
+      - .csv
+    description: >-
+      k6 CSV output (`k6 run --out csv=results.csv`). Automatically extracts `http_req_duration` transactions and joins
+      `vus`.
+    mapping:
+      timestamp: timestamp
+      elapsed: metric_value
+      label: name
+      success: expected_response
+      responseCode: status
+      userPath: scenario
+      URL: url
+      failureMessage: error
+  loadrunner:
+    name: OpenText LoadRunner
+    parserMode: wide-csv
+    latencyUnit: s
+    delimiter: auto
+    fileExtensions:
+      - .csv
+    description: LoadRunner Analysis raw transaction CSV export (converts Response Time in seconds → ms automatically).
+    mapping:
+      timestamp: Time
+      elapsed: Response Time
+      label: Transaction Name
+      success: Status
+      threadName: Vuser ID
+      userPath: Script Name
+      responseCode: HTTP Status
+      bytes: Bytes Received
+  gatling:
+    name: Gatling
+    parserMode: gatling-log
+    latencyUnit: ms
+    delimiter: "\t"
+    fileExtensions:
+      - .log
+      - .tsv
+      - .csv
+    description: Native Gatling `simulation.log` TSV (`REQUEST` rows with start/end ms) or exported wide CSV.
+    mapping:
+      timestamp: startTimestamp
+      elapsed: responseTime
+      label: requestName
+      success: status
+      userPath: group
+      failureMessage: errorMessage
+  locust:
+    name: Locust
+    parserMode: wide-csv
+    latencyUnit: ms
+    delimiter: ","
+    fileExtensions:
+      - .csv
+    description: >-
+      Locust per-request CSV log (`timestamp`, `name`, `response_time`, `status_code`, `response_length`) — note:
+      Locust's built-in `--csv` outputs aggregated `*_stats.csv`, not per-request rows.
+    mapping:
+      timestamp: timestamp
+      elapsed: response_time
+      label: name
+      success: success
+      responseCode: status_code
+      bytes: response_length
+      allThreads: user_count
+      userPath: method
+      failureMessage: exception

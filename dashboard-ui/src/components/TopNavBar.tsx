@@ -22,6 +22,11 @@ import {
   Sun,
 } from 'lucide-react';
 import { PerformanceTestRun } from '../types/performance';
+import {
+  DarkThemePresetId,
+  LightThemePresetId,
+  getThemePresetMeta,
+} from '../utils/themes';
 
 export const MAX_BASELINES = 4;
 
@@ -36,6 +41,8 @@ interface TopNavBarProps {
   onExportReport: () => void;
   vaultCount: number;
   theme: 'dark' | 'light';
+  darkThemePreset: DarkThemePresetId;
+  lightThemePreset: LightThemePresetId;
   onToggleTheme: () => void;
   isAdmin: boolean;
   adminUsername: string | null;
@@ -62,6 +69,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   onExportReport,
   vaultCount,
   theme,
+  darkThemePreset,
+  lightThemePreset,
   onToggleTheme,
   isAdmin,
   adminUsername,
@@ -75,6 +84,10 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number }>({ top: 48, left: 260 });
   const baseBtnRef = useRef<HTMLButtonElement | null>(null);
   const baseMenuRef = useRef<HTMLDivElement | null>(null);
+  const targetPresetLabel =
+    theme === 'dark'
+      ? getThemePresetMeta(lightThemePreset).label
+      : getThemePresetMeta(darkThemePreset).label;
 
   const candidateBaselines = runs.filter(
     (r) =>
@@ -304,12 +317,16 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
 
         {/* Right: Single-Row Controls (Theme + Share + HTML + JSON + Admin Login) */}
         <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
-          {/* Light / Dark Theme Toggle */}
+          {/* 1-Click Light / Dark Theme Toggle (uses presets configured in Settings → General) */}
           <button
             type="button"
             onClick={onToggleTheme}
             className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB] whitespace-nowrap transition-colors"
-            title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Cyber-Slate Dark theme'}
+            title={
+              theme === 'dark'
+                ? `Switch to ${targetPresetLabel} (Light)`
+                : `Switch to ${targetPresetLabel} (Dark)`
+            }
           >
             {theme === 'dark' ? (
               <Sun className="h-3 w-3 text-[#F59E0B]" />

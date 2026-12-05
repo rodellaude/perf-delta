@@ -58,13 +58,20 @@ interface ExecutiveSummaryBannerProps {
 }
 
 function renderBoldText(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*.*?\*\*)/g);
+  const parts = text.split(/(\*\*.*?\*\*|`[^`]+`)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
         <strong key={idx} className="font-semibold text-[#F9FAFB]">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <code key={idx} className="rounded bg-[#1F2937]/80 px-1 py-0.5 font-mono text-[11px] text-[#22D3EE]">
+          {part.slice(1, -1)}
+        </code>
       );
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;

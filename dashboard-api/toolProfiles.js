@@ -141,7 +141,7 @@ export const BUILTIN_TOOL_PROFILES = {
     latencyUnit: 'ms',
     delimiter: ',',
     fileExtensions: ['.csv'],
-    description: 'Locust request-level CSV log (`timestamp`, `name`, `response_time`, `status_code`, `response_length`).',
+    description: 'Locust per-request CSV log (`timestamp`, `name`, `response_time`, `status_code`, `response_length`) — note: Locust\'s built-in `--csv` outputs aggregated `*_stats.csv`, not per-request rows.',
     mapping: {
       timestamp: 'timestamp',
       elapsed: 'response_time',
@@ -221,7 +221,9 @@ export function mergeToolProfiles(config = {}) {
       const parserMode = ['wide-csv', 'k6-csv', 'gatling-log'].includes(rawProf.parserMode)
         ? rawProf.parserMode
         : base.parserMode;
-      const latencyUnit = rawProf.latencyUnit === 's' ? 's' : 'ms';
+      const latencyUnit = rawProf.latencyUnit === 's' || rawProf.latencyUnit === 'ms'
+        ? rawProf.latencyUnit
+        : base.latencyUnit;
       const delimiter = ['auto', ',', '\t', ';'].includes(rawProf.delimiter)
         ? rawProf.delimiter
         : base.delimiter;
@@ -326,9 +328,22 @@ export function inspectSampleFile(filePath, profilesMap) {
   }
 
   const first = lines[0];
-  const tabCnt = (first.match(/\t/g) || []).length;
-  const semiCnt = (first.match(/;/g) || []).length;
-  const commaCnt = (first.match(/,/g) || []).length;
+  // Count delimiters outside double-quoted fields
+  let tabCnt = 0;
+  let semiCnt = 0;
+  let commaCnt = 0;
+  let inQ = false;
+  for (let i = 0; i < first.length; i++) {
+    const ch = first[i];
+    if (ch === '"') {
+      if (inQ && first[i + 1] === '"') i += 1;
+      else inQ = !inQ;
+    } else if (!inQ) {
+      if (ch === '\t') tabCnt += 1;
+      else if (ch === ';') semiCnt += 1;
+      else if (ch === ',') commaCnt += 1;
+    }
+  }
   const detectedDelimiter =
     tabCnt >= commaCnt && tabCnt >= semiCnt && tabCnt > 0
       ? '\t'
@@ -336,12 +351,18 @@ export function inspectSampleFile(filePath, profilesMap) {
       ? ';'
       : ',';
 
-  const headers = splitLine(first, detectedDelimiter).filter(Boolean);
+  const rawHeaders = splitLine(first, detectedDelimiter).map((h, i) =>
+    (i === 0 ? h.replace(/^\uFEFF/, '') : h).trim()
+  );
+  const indexedHeaders = rawHeaders
+    .map((name, idx) => ({ name, idx }))
+    .filter((h) => h.name.length > 0);
+  const headers = indexedHeaders.map((h) => h.name);
   const sampleRows = lines.slice(1, 5).map((l) => {
     const vals = splitLine(l, detectedDelimiter);
     const row = {};
-    headers.forEach((h, idx) => {
-      row[h] = vals[idx] ?? '';
+    indexedHeaders.forEach(({ name, idx }) => {
+      row[name] = vals[idx] ?? '';
     });
     return row;
   });
@@ -357,9 +378,33 @@ export function inspectSampleFile(filePath, profilesMap) {
 }
 
 export function detectToolProfileFromHeaders(headers, profilesMap = BUILTIN_TOOL_PROFILES) {
-  const lowerSet = new Set(headers.map((h) => String(h || '').trim().toLowerCase()));
+  const lowerSet = new Set(headers.map((h) => String(h || '').replace(/^\uFEFF/, '').trim().toLowerCase()));
 
-  // Strong signature checks first
+  // Check custom (non-built-in) profiles first if all 3 required mapped fields match exactly
+  let bestCustomId = null;
+  let bestCustomHits = 0;
+  for (const [id, prof] of Object.entries(profilesMap || {})) {
+    if (prof?.builtIn) continue;
+    const m = prof?.mapping || {};
+    const reqMatched = ['timestamp', 'elapsed', 'label'].every(
+      (k) => m[k] && lowerSet.has(String(m[k]).trim().toLowerCase())
+    );
+    if (!reqMatched) continue;
+    const mapVals = Object.values(m).filter(Boolean);
+    const hits = mapVals.reduce(
+      (acc, v) => acc + (lowerSet.has(String(v).trim().toLowerCase()) ? 1 : 0),
+      0
+    );
+    if (hits > bestCustomHits) {
+      bestCustomHits = hits;
+      bestCustomId = id;
+    }
+  }
+  if (bestCustomId) {
+    return { profileId: bestCustomId, confidence: 'high' };
+  }
+
+  // Strong built-in signature checks
   if (lowerSet.has('metric_name') && lowerSet.has('metric_value')) {
     return { profileId: 'k6', confidence: 'high' };
   }
