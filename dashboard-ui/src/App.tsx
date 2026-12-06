@@ -1428,8 +1428,10 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 6: GLOSSARY */}
-            {activeTab === 'glossary' && <GlossaryView />}
+            {/* TAB 6: HELP & GLOSSARY */}
+            {activeTab === 'glossary' && (
+              <GlossaryView isAdmin={isAdmin} offlineMode={isOffline} />
+            )}
 
             {/* TAB 7: REGISTER RUN (Admin only) */}
             {activeTab === 'register' && isAdmin && (

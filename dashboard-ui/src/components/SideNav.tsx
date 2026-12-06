@@ -141,7 +141,7 @@ export const SideNav: React.FC<SideNavProps> = ({
       : []),
     {
       id: 'glossary',
-      label: 'Glossary',
+      label: 'Help & Glossary',
       icon: <BookOpen className="h-4 w-4 shrink-0" />,
     },
   ];
