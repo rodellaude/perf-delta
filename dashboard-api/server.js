@@ -1058,8 +1058,37 @@ function loadFallbackJson() {
 }
 
 const app = express();
-app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+app.disable('x-powered-by');
+
+// Security headers for all responses
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+// Strict CORS allowlist: same-origin & CLI/curl requests (no Origin header) are always allowed;
+// cross-origin browser requests are restricted to Vite dev server + optional PERF_DELTA_CORS_ORIGINS.
+const ALLOWED_CORS_ORIGINS = new Set([
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  ...String(process.env.PERF_DELTA_CORS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+]);
+app.use(
+  cors({
+    origin: (origin, cb) => {
+      if (!origin || ALLOWED_CORS_ORIGINS.has(origin)) return cb(null, true);
+      return cb(null, false);
+    },
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '2mb' }));
 
 // ============================================================
 // AUTHENTICATION & ADMIN SESSION RBAC (Grafana-style Viewer + Admin)
@@ -1067,7 +1096,52 @@ app.use(express.json());
 
 const SESSION_COOKIE = 'perf_delta_session';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_SESSIONS = 200;
 const SESSIONS = new Map();
+
+// Per-IP sliding-window rate limiter for Admin login/setup brute-force protection
+const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_FAILURES = 10;
+const AUTH_FAILURES = new Map();
+
+function getClientIp(req) {
+  const fwd = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket?.remoteAddress || 'unknown';
+}
+
+function checkAuthRateLimit(req, res) {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const list = (AUTH_FAILURES.get(ip) || []).filter((ts) => now - ts < AUTH_RATE_WINDOW_MS);
+  if (list.length === 0) AUTH_FAILURES.delete(ip);
+  else AUTH_FAILURES.set(ip, list);
+  if (list.length >= AUTH_MAX_FAILURES) {
+    const retryAfterSecs = Math.max(1, Math.ceil((AUTH_RATE_WINDOW_MS - (now - list[0])) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSecs));
+    res.status(429).json({
+      ok: false,
+      error: `Too many failed authentication attempts. Please retry in ${Math.ceil(retryAfterSecs / 60)} minute(s).`,
+    });
+    return false;
+  }
+  return true;
+}
+
+function recordAuthFailure(req) {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const list = (AUTH_FAILURES.get(ip) || []).filter((ts) => now - ts < AUTH_RATE_WINDOW_MS);
+  list.push(now);
+  AUTH_FAILURES.set(ip, list);
+}
+
+function clearAuthFailures(req) {
+  AUTH_FAILURES.delete(getClientIp(req));
+}
+
+function isHttpsRequest(req) {
+  return Boolean(req?.secure || String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
+}
 
 function readSecrets() {
   const secPath = path.join(PROJECT_ROOT, 'secrets.yaml');
@@ -1077,6 +1151,13 @@ function readSecrets() {
 function writeSecrets(sec) {
   const secPath = path.join(PROJECT_ROOT, 'secrets.yaml');
   atomicWriteYaml(secPath, sec, '# Perf-Delta Secrets (git-ignored — do not commit)');
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(secPath, 0o600);
+    } catch {
+      // Ignore on filesystems that do not support POSIX chmod
+    }
+  }
 }
 
 function hashPassword(password) {
@@ -1103,10 +1184,26 @@ function parseCookies(req) {
     if (idx > 0) {
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      map[k] = decodeURIComponent(v);
+      try {
+        map[k] = decodeURIComponent(v);
+      } catch {
+        map[k] = v;
+      }
     }
   }
   return map;
+}
+
+function pruneExpiredSessions() {
+  const now = Date.now();
+  for (const [tok, sess] of SESSIONS.entries()) {
+    if (now > sess.expiresAt) SESSIONS.delete(tok);
+  }
+  while (SESSIONS.size > MAX_SESSIONS) {
+    const oldestKey = SESSIONS.keys().next().value;
+    if (!oldestKey) break;
+    SESSIONS.delete(oldestKey);
+  }
 }
 
 function getSession(req) {
@@ -1123,12 +1220,14 @@ function getSession(req) {
   return { token, username: sess.username };
 }
 
-function createSession(res, username) {
+function createSession(req, res, username) {
+  pruneExpiredSessions();
   const token = crypto.randomBytes(32).toString('hex');
   SESSIONS.set(token, { username, expiresAt: Date.now() + SESSION_TTL_MS });
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax${secureFlag}; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
   );
   return token;
 }
@@ -1137,7 +1236,8 @@ function clearSession(req, res) {
   const cookies = parseCookies(req);
   const token = cookies[SESSION_COOKIE];
   if (token) SESSIONS.delete(token);
-  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax${secureFlag}; Path=/; Max-Age=0`);
 }
 
 function requireAdmin(req, res, next) {
@@ -1184,9 +1284,11 @@ app.get('/api/auth/status', (req, res) => {
 });
 
 app.post('/api/auth/setup', (req, res) => {
+  if (!checkAuthRateLimit(req, res)) return;
   try {
     const sec = readSecrets();
     if (sec.admin_password_hash) {
+      recordAuthFailure(req);
       return res.status(403).json({ ok: false, error: 'Admin account is already configured.' });
     }
     const username = String(req.body?.username || 'admin').trim() || 'admin';
@@ -1197,7 +1299,8 @@ app.post('/api/auth/setup', (req, res) => {
     sec.admin_username = username;
     sec.admin_password_hash = hashPassword(password);
     writeSecrets(sec);
-    createSession(res, username);
+    clearAuthFailures(req);
+    createSession(req, res, username);
     return res.json({ ok: true, authenticated: true, username, setupRequired: false });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || 'Admin setup failed.' });
@@ -1205,6 +1308,7 @@ app.post('/api/auth/setup', (req, res) => {
 });
 
 app.post('/api/auth/login', (req, res) => {
+  if (!checkAuthRateLimit(req, res)) return;
   try {
     const sec = readSecrets();
     if (!sec.admin_password_hash) {
@@ -1214,9 +1318,11 @@ app.post('/api/auth/login', (req, res) => {
     const password = String(req.body?.password || '');
     const expectedUser = String(sec.admin_username || 'admin').trim();
     if (username.toLowerCase() !== expectedUser.toLowerCase() || !verifyPassword(password, sec.admin_password_hash)) {
+      recordAuthFailure(req);
       return res.status(401).json({ ok: false, error: 'Invalid username or password.' });
     }
-    createSession(res, expectedUser);
+    clearAuthFailures(req);
+    createSession(req, res, expectedUser);
     return res.json({ ok: true, authenticated: true, username: expectedUser, setupRequired: false });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || 'Login failed.' });
@@ -1244,7 +1350,9 @@ app.post('/api/auth/change-password', requireAdmin, (req, res) => {
     sec.admin_username = newUsername;
     sec.admin_password_hash = hashPassword(newPassword);
     writeSecrets(sec);
-    createSession(res, newUsername);
+    // Revoke all previously issued sessions on password rotation
+    SESSIONS.clear();
+    createSession(req, res, newUsername);
     return res.json({ ok: true, username: newUsername, message: 'Admin credentials updated.' });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err?.message || 'Password update failed.' });
@@ -4225,7 +4333,10 @@ app.get('/api/diagnostic-charts', async (req, res) => {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
     if (!tbls.includes('diagnostic_charts')) {
@@ -4531,7 +4642,10 @@ app.get('/api/chart-studio/templates', requireAdmin, async (_req, res) => {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
     if (!tbls.includes('chart_studio_templates')) {
@@ -4990,7 +5104,10 @@ app.post('/api/chart-studio/values', requireAdmin, async (req, res) => {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
     const tbl = tbls.includes('performance_history')
@@ -5172,7 +5289,10 @@ app.post('/api/chart-studio/query', requireAdmin, async (req, res) => {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
     const tbl = tbls.includes('performance_history')
@@ -5878,7 +5998,10 @@ async function readSavedAiSummary(scopeKey) {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
     if (!tbls.includes('ai_summaries')) return null;
@@ -6756,6 +6879,32 @@ app.put('/api/settings', requireAdmin, (req, res) => {
   }
 });
 
+function validateOutboundAiUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    return { ok: false, reason: 'Invalid AI endpoint URL.' };
+  }
+  const allowHttp = String(process.env.PERF_DELTA_ALLOW_HTTP_AI || '').toLowerCase() === 'true';
+  if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
+    return { ok: false, reason: 'AI endpoint URL must use https:// (set PERF_DELTA_ALLOW_HTTP_AI=true for internal HTTP gateways).' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isBlockedHost =
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.startsWith('127.') ||
+    host.startsWith('169.254.') ||
+    host.startsWith('fe80:') ||
+    host === 'metadata.google.internal';
+  if (isBlockedHost && !allowHttp) {
+    return { ok: false, reason: 'Loopback and cloud metadata AI endpoint URLs are blocked for security.' };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
 app.post('/api/settings/test-ai', requireAdmin, async (req, res) => {
   const started = Date.now();
   try {
@@ -6771,12 +6920,38 @@ app.post('/api/settings/test-ai', requireAdmin, async (req, res) => {
         ? body.provider
         : resolved.provider;
     const useGemini = chosenProvider === 'gemini';
-    const aiUrl = String(body.aiUrl || resolved.providers[chosenProvider].url).trim();
+    const savedUrl = String(resolved.providers[chosenProvider].url || '').trim();
+    const aiUrl = String(body.aiUrl || savedUrl).trim();
     const aiModel = String(body.aiModelId || resolved.providers[chosenProvider].modelId).trim();
 
+    const urlCheck = validateOutboundAiUrl(aiUrl);
+    if (!urlCheck.ok) {
+      return res.status(400).json({
+        ok: false,
+        provider: useGemini ? 'Gemini' : 'Amplify',
+        model: aiModel,
+        latencyMs: Date.now() - started,
+        message: urlCheck.reason,
+      });
+    }
+
+    const isCustomUnsavedUrl = Boolean(body.aiUrl && aiUrl !== savedUrl);
+    const explicitKey = useGemini
+      ? String(body.geminiApiKey || '').trim()
+      : String(body.amplifyToken || '').trim();
+    if (isCustomUnsavedUrl && !explicitKey) {
+      return res.status(400).json({
+        ok: false,
+        provider: useGemini ? 'Gemini' : 'Amplify',
+        model: aiModel,
+        latencyMs: Date.now() - started,
+        message: 'For security, enter the API key/token explicitly when testing a custom unsaved AI URL.',
+      });
+    }
+
     const apiKey = useGemini
-      ? String(body.geminiApiKey || sec.gemini_api_key || process.env.GEMINI_API_KEY || '').trim()
-      : String(body.amplifyToken || sec.amplify_token || '').trim();
+      ? String(explicitKey || sec.gemini_api_key || process.env.GEMINI_API_KEY || '').trim()
+      : String(explicitKey || sec.amplify_token || '').trim();
 
     if (!apiKey) {
       return res.json({
@@ -6890,16 +7065,22 @@ function isReadOnlySql(rawSql) {
   if (/;/.test(withoutTrailingSemi)) {
     return { ok: false, reason: 'Only a single read-only SQL statement is allowed per execution.' };
   }
-  if (!/^(SELECT|WITH|SHOW|DESCRIBE|DESC|PRAGMA|EXPLAIN|SUMMARIZE)\b/i.test(withoutTrailingSemi)) {
+  if (!/^(SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|SUMMARIZE)\b/i.test(withoutTrailingSemi)) {
     return {
       ok: false,
-      reason: 'Read-Only Explorer: only SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, SUMMARIZE, or PRAGMA statements are permitted.',
+      reason: 'Read-Only Explorer: only SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, or SUMMARIZE statements are permitted.',
     };
   }
-  if (/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|ATTACH|DETACH|COPY)\b/i.test(withoutTrailingSemi)) {
+  if (/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|ATTACH|DETACH|COPY|PRAGMA|LOAD|INSTALL|SET)\b/i.test(withoutTrailingSemi)) {
     return {
       ok: false,
-      reason: 'Write/DDL keywords are blocked in Read-Only Explorer mode.',
+      reason: 'Write, DDL, PRAGMA, and extension keywords are blocked in Read-Only Explorer mode.',
+    };
+  }
+  if (/\b(read_text|read_blob|read_csv|read_csv_auto|read_parquet|read_json|read_json_auto|read_ndjson|glob|getenv|duckdb_secrets)\s*\(/i.test(withoutTrailingSemi)) {
+    return {
+      ok: false,
+      reason: 'External file, environment, and secret inspection functions are blocked in Read-Only Explorer mode.',
     };
   }
   return { ok: true, sql: withoutTrailingSemi };
@@ -6913,7 +7094,10 @@ app.get('/api/db/schema', requireAdmin, async (_req, res) => {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const tblRows = await queryAll(conn, 'SHOW TABLES');
     const tables = [];
@@ -6957,7 +7141,10 @@ app.post('/api/db/query', requireAdmin, async (req, res) => {
   let instance = null;
   let conn = null;
   try {
-    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
     conn = await instance.connect();
     const rawRows = await queryAll(conn, check.sql);
     const totalFetched = rawRows.length;

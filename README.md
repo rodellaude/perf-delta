@@ -255,6 +255,34 @@ Base URL: `http://localhost:8080` (or `http://<your-IP>:8080`). Admin endpoints 
 
 ---
 
+## Security & Hardening
+
+Perf-Delta is designed for safe LAN, Linux server, and CI/CD deployments with defense-in-depth defaults:
+
+- **Authentication & Password Storage:**
+  - Admin passwords are salted and hashed with `crypto.scryptSync` (64-byte derived key) and verified via `crypto.timingSafeEqual`.
+  - Credentials and AI API keys live in git-ignored `secrets.yaml` (masked in `GET /api/settings`; automatically `chmod 0600` on Linux/macOS) and are excluded from Offline HTML exports and `package-offline.ps1` zips.
+  - **Brute-Force Protection:** `POST /api/auth/login` and `POST /api/auth/setup` enforce a per-IP sliding-window rate limit (max **10 failed attempts / 15 minutes** → HTTP `429 Too Many Requests` with `Retry-After`).
+- **Session & Cookie Security:**
+  - 256-bit `crypto.randomBytes(32)` tokens stored in `HttpOnly; SameSite=Lax` cookies (12-hour sliding TTL, capped session store with automatic expiry pruning).
+  - Automatically appends `; Secure` when served over HTTPS or behind an HTTPS reverse proxy (`X-Forwarded-Proto: https`).
+  - Rotating the Admin password (`POST /api/auth/change-password`) immediately revokes all previously issued sessions.
+- **CORS & HTTP Security Headers:**
+  - Disables `X-Powered-By` and sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`.
+  - Restricts cross-origin browser requests to same-origin + local Vite dev (`http://localhost:5173`, `http://127.0.0.1:5173`). To allowlist additional frontend origins behind a reverse proxy, set:
+    ```bash
+    PERF_DELTA_CORS_ORIGINS=https://perf-ui.internal.example.com
+    ```
+- **DuckDB SQL Explorer Isolation:**
+  - `POST /api/db/query` (Admin-only) opens DuckDB with `access_mode: 'READ_ONLY'` and `enable_external_access: 'false'`, and blocks DDL/write keywords, `PRAGMA`, and host file/secret inspection functions (`read_text`, `read_csv`, `glob`, `getenv`, `duckdb_secrets`).
+- **Outbound AI URL Protection (SSRF Guard):**
+  - `POST /api/settings/test-ai` requires `https://`, blocks loopback and cloud metadata endpoints (`localhost`, `127.0.0.0/8`, `169.254.169.254`, `::1`), and will not forward saved `secrets.yaml` keys to an unsaved custom URL. Set `PERF_DELTA_ALLOW_HTTP_AI=true` only if you run an internal HTTP LLM gateway.
+- **Frontend & Export Safety:**
+  - Zero `dangerouslySetInnerHTML`, `innerHTML`, or `eval()` usage; Offline HTML export escapes `</` (`<\\/`) in embedded JSON payloads and HTML-escapes document titles.
+  - File uploads enforce extension allowlists (`.csv`, `.jtl`, `.tsv`, `.log`), sanitized temp filenames, `500 MB` per-file / `30`-file limits, and `2 MB` JSON body limits.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
