@@ -9,6 +9,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   BarChart3,
@@ -61,6 +62,8 @@ interface EndpointAndErrorsSectionProps {
   forcedView?: 'applications' | 'endpoints' | 'scenarios' | 'compare';
   theme?: 'dark' | 'light';
   onSelectTransaction?: (ep: EndpointMetric) => void;
+  onSelectScenario?: (sc: ScenarioMetric) => void;
+  onSelectAppDrilldown?: (app: AppHealthMetric) => void;
 }
 
 function shortBaseTag(run: PerformanceTestRun): string {
@@ -123,6 +126,8 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
   forcedView,
   theme = 'dark',
   onSelectTransaction,
+  onSelectScenario,
+  onSelectAppDrilldown,
 }) => {
   const [internalViewMode, setViewMode] = useState<ViewMode>('split');
   const viewMode: ViewMode = forcedView ?? internalViewMode;
@@ -408,7 +413,9 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                   return (
                     <tr
                       key={`${sc.appName}|${sc.scenario}`}
-                      className={hasSlaFail ? 'bg-[#EF4444]/[0.07]' : 'hover:bg-[#1F2937]/40'}
+                      onClick={() => onSelectScenario?.(sc)}
+                      className={`${onSelectScenario ? 'cursor-pointer ' : ''}${hasSlaFail ? 'bg-[#EF4444]/[0.07] hover:bg-[#EF4444]/[0.12]' : 'hover:bg-[#1F2937]/40'}`}
+                      title={onSelectScenario ? 'Click to inspect scenario timeline, transactions, and errors' : undefined}
                     >
                       <td className="px-3 py-2 font-medium text-[#9CA3AF]">{sc.appName}</td>
                       <td className="metric-num px-3 py-2 font-medium text-[#F9FAFB]">{sc.scenario}</td>
@@ -475,7 +482,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                 Application Performance Breakdown
               </h3>
               <p className="text-[11px] text-[#9CA3AF]">
-                Click an application name to scope the dashboard to that application.
+                Click any application row to open its drilldown drawer, or click <strong className="text-[#D1D5DB]">Scope →</strong> to filter the dashboard.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -515,6 +522,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                   <th className="px-3 py-2 text-right">Error %</th>
                   <th className="px-3 py-2 text-right">Apdex</th>
                   <th className="px-3 py-2 text-right">RT SLA</th>
+                  <th className="no-print px-3 py-2 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1F2937]/70">
@@ -540,16 +548,16 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                         ? 'border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#F59E0B]'
                         : 'border-[#EF4444]/40 bg-[#EF4444]/15 text-[#EF4444]';
                     return (
-                      <tr key={a.appName} className="hover:bg-[#1F2937]/40">
+                      <tr
+                        key={a.appName}
+                        onClick={() => onSelectAppDrilldown?.(a)}
+                        className={`${onSelectAppDrilldown ? 'cursor-pointer ' : ''}hover:bg-[#1F2937]/40`}
+                        title={onSelectAppDrilldown ? 'Click to inspect application timeline, scenarios, and errors' : undefined}
+                      >
                         <td className="px-3 py-2">
-                          <button
-                            type="button"
-                            onClick={() => onSelectApp(a.appName)}
-                            className="font-semibold text-[#22D3EE] hover:underline text-left"
-                            title={`Scope dashboard to ${a.appName}`}
-                          >
+                          <span className="font-semibold text-[#22D3EE]">
                             {a.appName}
-                          </button>
+                          </span>
                         </td>
                         <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
                           {a.peakVUs.toLocaleString()}
@@ -608,12 +616,26 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                         <td className="metric-num px-3 py-2 text-right text-[#F9FAFB]">
                           {totalTx > 0 ? (rtEnabled ? `${passedTx} / ${totalTx}` : `${totalTx} Tx`) : '—'}
                         </td>
+                        <td className="no-print px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectApp(a.appName);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[#06B6D4]/35 bg-[#06B6D4]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#22D3EE] hover:bg-[#06B6D4]/25"
+                            title={`Scope entire dashboard to ${a.appName}`}
+                          >
+                            Scope
+                            <ArrowRight className="h-2.5 w-2.5" />
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
                 {apps.length === 0 && (
                   <tr>
-                    <td colSpan={11 + baseLookups.length + (baseLookups.length === 1 ? 1 : 0)} className="px-4 py-8 text-center text-xs text-[#9CA3AF]">
+                    <td colSpan={12 + baseLookups.length + (baseLookups.length === 1 ? 1 : 0)} className="px-4 py-8 text-center text-xs text-[#9CA3AF]">
                       No application breakdown records available for this run.
                     </td>
                   </tr>

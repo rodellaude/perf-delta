@@ -14,7 +14,6 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { AlertOctagon, ArrowRight, Flame, Loader2 } from 'lucide-react';
 import { MOCK_TEST_RUNS } from './data/mockPerformanceData';
 import {
-  EndpointMetric,
   PerformanceTestRun,
   TelemetryPoint,
   VaultExportPayload,
@@ -29,6 +28,8 @@ import { TelemetryChartsRow } from './components/TelemetryChartsRow';
 import { EndpointAndErrorsSection } from './components/EndpointAndErrorsSection';
 import { LoginModal } from './components/LoginModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GlobalTooltipLayer } from './components/GlobalTooltipLayer';
+import type { DrilldownTarget } from './components/TransactionDrilldownDrawer';
 import { computeFallbackApdex } from './utils/executiveSummary';
 import {
   ChartObservationPayload,
@@ -394,7 +395,12 @@ export const App: React.FC = () => {
   });
   const activeThemePreset = theme === 'dark' ? darkThemePreset : lightThemePreset;
 
-  const [drilldownEndpoint, setDrilldownEndpoint] = useState<EndpointMetric | null>(null);
+  const [drilldownStack, setDrilldownStack] = useState<DrilldownTarget[]>([]);
+  const activeDrilldown = drilldownStack.length > 0 ? drilldownStack[drilldownStack.length - 1] : null;
+  const openDrilldown = (t: DrilldownTarget) => setDrilldownStack([t]);
+  const pushDrilldown = (t: DrilldownTarget) => setDrilldownStack((prev) => [...prev, t]);
+  const popDrilldown = () => setDrilldownStack((prev) => prev.slice(0, -1));
+  const closeDrilldown = () => setDrilldownStack([]);
   const [customCharts, setCustomCharts] = useState<SavedDiagnosticChart[]>(
     offlineData?.diagnostics?.charts ?? []
   );
@@ -404,7 +410,7 @@ export const App: React.FC = () => {
   const [editingStudioChart, setEditingStudioChart] = useState<SavedDiagnosticChart | null>(null);
 
   useEffect(() => {
-    setDrilldownEndpoint(null);
+    setDrilldownStack([]);
   }, [selectedRunId]);
 
   useEffect(() => {
@@ -1159,7 +1165,7 @@ export const App: React.FC = () => {
                         <tr
                           key={`${ep.appName || ''}-${ep.scenario || ''}-${ep.endpoint}`}
                           className="hover:bg-[#1F2937]/40 cursor-pointer"
-                          onClick={() => setDrilldownEndpoint(ep)}
+                          onClick={() => openDrilldown({ kind: 'endpoint', endpoint: ep })}
                           title="Click to inspect transaction timeline and errors"
                         >
                           <td className="metric-num max-w-[280px] truncate px-3 py-1.5 font-medium text-[#F9FAFB]">
@@ -1256,6 +1262,9 @@ export const App: React.FC = () => {
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="applications"
               theme={theme}
+              onSelectAppDrilldown={(app) => openDrilldown({ kind: 'app', app })}
+              onSelectScenario={(scenario) => openDrilldown({ kind: 'scenario', scenario })}
+              onSelectTransaction={(endpoint) => openDrilldown({ kind: 'endpoint', endpoint })}
             />
           )}
 
@@ -1277,7 +1286,7 @@ export const App: React.FC = () => {
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="endpoints"
               theme={theme}
-              onSelectTransaction={setDrilldownEndpoint}
+              onSelectTransaction={(endpoint) => openDrilldown({ kind: 'endpoint', endpoint })}
             />
           )}
 
@@ -1299,6 +1308,7 @@ export const App: React.FC = () => {
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="scenarios"
               theme={theme}
+              onSelectScenario={(scenario) => openDrilldown({ kind: 'scenario', scenario })}
             />
           )}
 
@@ -1320,7 +1330,9 @@ export const App: React.FC = () => {
               errorRateSlaPct={selectedRun.sla.errorRatePct}
               forcedView="compare"
               theme={theme}
-              onSelectTransaction={setDrilldownEndpoint}
+              onSelectTransaction={(endpoint) => openDrilldown({ kind: 'endpoint', endpoint })}
+              onSelectScenario={(scenario) => openDrilldown({ kind: 'scenario', scenario })}
+              onSelectAppDrilldown={(app) => openDrilldown({ kind: 'app', app })}
             />
           )}
 
@@ -1463,16 +1475,32 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      <ErrorBoundary resetKey={drilldownEndpoint?.endpoint || 'drawer'}>
+      <ErrorBoundary
+        resetKey={
+          activeDrilldown
+            ? activeDrilldown.kind === 'endpoint'
+              ? `ep:${activeDrilldown.endpoint.endpoint}`
+              : activeDrilldown.kind === 'scenario'
+              ? `sc:${activeDrilldown.scenario.scenario}`
+              : `app:${activeDrilldown.app.appName}`
+            : 'drawer'
+        }
+      >
         <Suspense fallback={null}>
-          {drilldownEndpoint && (
+          {activeDrilldown && (
             <TransactionDrilldownDrawer
-              endpoint={drilldownEndpoint}
+              target={activeDrilldown}
               run={selectedRun}
               baselineRuns={baselineRuns}
               rawErrorDetails={rawSelectedRun.errorDetails}
               theme={theme}
-              onClose={() => setDrilldownEndpoint(null)}
+              onClose={closeDrilldown}
+              onNavigateTarget={pushDrilldown}
+              onBack={popDrilldown}
+              canGoBack={drilldownStack.length > 1}
+              onScopeApp={(a) =>
+                setAppFilter(a === 'ALL' ? EMPTY_MULTI_FILTER : { mode: 'include', values: [a] })
+              }
               offlineMode={isOffline}
             />
           )}
@@ -1490,6 +1518,7 @@ export const App: React.FC = () => {
           setLoginModalOpen(false);
         }}
       />
+      <GlobalTooltipLayer />
     </div>
   );
 };

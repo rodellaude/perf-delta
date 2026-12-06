@@ -579,26 +579,66 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
             </span>
           )}
           {summary.overallStatus === 'INFO' && (
-            <span
-              className="inline-flex items-center justify-center rounded-full border border-[#06B6D4]/40 bg-[#06B6D4]/15 p-1 text-[#22D3EE]"
-              title="Informational"
-              aria-label="Informational"
-            >
-              <Info className="h-3 w-3" />
+            <span className="relative inline-flex items-center group">
+              <span
+                className="inline-flex cursor-help items-center justify-center rounded-full border border-[#06B6D4]/40 bg-[#06B6D4]/15 p-1 text-[#22D3EE]"
+                aria-label="Informational"
+              >
+                <Info className="h-3 w-3" />
+              </span>
+              <span className="pointer-events-none invisible absolute left-0 top-full z-50 mt-2 w-60 rounded-lg border border-[#374151] bg-[#111827] p-2.5 text-[11px] font-normal leading-relaxed text-[#D1D5DB] opacity-0 shadow-2xl transition-all duration-150 group-hover:visible group-hover:opacity-100">
+                <span className="block font-semibold text-[#F9FAFB] mb-0.5">Informational Report</span>
+                Overall Pass/Fail SLA verdict banners are disabled for this workspace. Metrics are shown for trend and bottleneck review.
+              </span>
             </span>
           )}
 
-          {/* Compact Apdex Pill */}
-          <span
-            className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10px] font-semibold metric-num ${apdexBadgeClass}`}
-            title="Apdex User Experience Score: (Satisfied + 0.5 × Tolerating) / Total"
-          >
-            Apdex {summary.apdex.score.toFixed(2)} ({summary.apdex.rating})
-            {apdexDelta !== null && apdexDelta !== 0 && (
-              <span className="opacity-85">
-                {apdexDelta > 0 ? `+${apdexDelta.toFixed(2)}` : apdexDelta.toFixed(2)}
-              </span>
-            )}
+          {/* Compact Apdex Pill with Styled Hover Popover */}
+          <span className="relative inline-flex items-center group">
+            <span
+              className={`inline-flex cursor-help items-center gap-1.5 rounded border px-2 py-0.5 text-[10px] font-semibold metric-num ${apdexBadgeClass}`}
+            >
+              Apdex {summary.apdex.score.toFixed(2)} ({summary.apdex.rating})
+              {apdexDelta !== null && apdexDelta !== 0 && (
+                <span className="opacity-85">
+                  {apdexDelta > 0 ? `+${apdexDelta.toFixed(2)}` : apdexDelta.toFixed(2)}
+                </span>
+              )}
+            </span>
+            <div className="pointer-events-none invisible absolute left-0 top-full z-50 mt-2 w-80 rounded-lg border border-[#374151] bg-[#111827] p-3 text-left shadow-2xl opacity-0 transition-all duration-150 group-hover:visible group-hover:opacity-100">
+              <div className="flex items-center justify-between gap-2 border-b border-[#1F2937] pb-1.5 mb-2">
+                <span className="text-[11px] font-semibold text-[#F9FAFB]">
+                  Apdex · User Satisfaction Score
+                </span>
+                <span className={`metric-num rounded border px-1.5 py-0.5 text-[10px] font-semibold ${apdexBadgeClass}`}>
+                  {summary.apdex.score.toFixed(2)} · {summary.apdex.rating}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#D1D5DB]">
+                A simple <strong className="text-[#F9FAFB]">0 to 1</strong> score showing how happy users are with response times. Closer to <strong className="text-[#F9FAFB]">1.00</strong> means fast, smooth experiences; lower scores mean noticeable delays or errors.
+              </p>
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-md border border-[#1F2937] bg-[#0B0F19]/60 p-2 text-[10px]">
+                <div className="flex items-center gap-1.5 text-[#D1D5DB]">
+                  <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+                  <span><strong className="metric-num text-[#F9FAFB]">0.94–1.00</strong> Excellent</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[#D1D5DB]">
+                  <span className="h-2 w-2 rounded-full bg-[#06B6D4]" />
+                  <span><strong className="metric-num text-[#F9FAFB]">0.85–0.93</strong> Good</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[#D1D5DB]">
+                  <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+                  <span><strong className="metric-num text-[#F9FAFB]">0.70–0.84</strong> Fair</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[#D1D5DB]">
+                  <span className="h-2 w-2 rounded-full bg-[#EF4444]" />
+                  <span><strong className="metric-num text-[#F9FAFB]">&lt; 0.70</strong> Poor</span>
+                </div>
+              </div>
+              <div className="mt-2 border-t border-[#1F2937] pt-1.5 font-mono text-[9.5px] text-[#9CA3AF]">
+                Formula: (Satisfied + 0.5 × Tolerating) / Total · Target T = {run.sla.p95Ms.toLocaleString()} ms
+              </div>
+            </div>
           </span>
 
           {isAdmin && activeAi && (
