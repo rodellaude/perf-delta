@@ -384,7 +384,7 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
       ? '<span class="pill pill-pass">SLA PASS</span>'
       : summary.overallStatus === 'FAIL'
       ? '<span class="pill pill-fail">SLA FAIL</span>'
-      : '<span class="pill pill-cyan">INFORMATIONAL</span>';
+      : '<span class="pill pill-cyan" title="Informational" aria-label="Informational">ℹ</span>';
 
   const txBaseHeadersHtml =
     effectiveBaselines.length > 0
@@ -869,7 +869,6 @@ export function generateStaticHtmlString(opts: StaticHtmlExportOptions): string 
             <span class="pill ${summary.apdex.score >= 0.85 ? 'pill-pass' : summary.apdex.score >= 0.7 ? 'pill-warn' : 'pill-fail'}">
               Apdex ${summary.apdex.score.toFixed(2)} (${esc(summary.apdex.rating)})${apdexDelta !== null && apdexDelta !== 0 ? ` ${apdexDelta > 0 ? '+' : ''}${apdexDelta.toFixed(2)}` : ''}
             </span>
-            ${aiSummary ? `<span class="pill pill-cyan">✨ ${esc(aiSummary.provider)}</span>` : ''}
           </div>
           <span class="card-sub">Generated ${esc(generatedAt)}</span>
         </div>

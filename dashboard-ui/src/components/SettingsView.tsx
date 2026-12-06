@@ -40,9 +40,9 @@ interface SettingsPayload {
   general: {
     project: string;
     version: string;
-    reportTheme: 'cyber-slate' | 'obsidian' | 'midnight-indigo' | 'soft-slate' | 'warm-stone' | 'light';
-    darkTheme: 'cyber-slate' | 'obsidian' | 'midnight-indigo';
-    lightTheme: 'soft-slate' | 'warm-stone';
+    reportTheme: 'cyber-slate' | 'obsidian' | 'midnight-indigo' | 'coastal-dusk' | 'soft-slate' | 'warm-stone' | 'sage-olive' | 'light';
+    darkTheme: 'cyber-slate' | 'obsidian' | 'midnight-indigo' | 'coastal-dusk';
+    lightTheme: 'soft-slate' | 'warm-stone' | 'sage-olive';
     sourceTimezone: string;
     displayTimezone: string;
     showTimezoneAbbr: boolean;
@@ -1763,6 +1763,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <option value="cyber-slate">Cyber Slate</option>
                   <option value="obsidian">Obsidian Graphite</option>
                   <option value="midnight-indigo">Midnight Indigo</option>
+                  <option value="coastal-dusk">Coastal Dusk</option>
                 </select>
               </div>
               <div>
@@ -1784,6 +1785,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   <option value="soft-slate">Soft Slate</option>
                   <option value="warm-stone">Warm Stone</option>
+                  <option value="sage-olive">Sage Olive</option>
                 </select>
               </div>
             </div>

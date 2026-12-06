@@ -5,8 +5,8 @@
  * 2 Low-Glare Light presets: Soft Slate, Warm Stone (no pure #FFFFFF glare)
  */
 
-export type DarkThemePresetId = 'cyber-slate' | 'obsidian' | 'midnight-indigo';
-export type LightThemePresetId = 'soft-slate' | 'warm-stone';
+export type DarkThemePresetId = 'cyber-slate' | 'obsidian' | 'midnight-indigo' | 'coastal-dusk';
+export type LightThemePresetId = 'soft-slate' | 'warm-stone' | 'sage-olive';
 export type ThemePresetId = DarkThemePresetId | LightThemePresetId;
 
 export type ThemeMode = 'dark' | 'light';
@@ -47,6 +47,14 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     swatches: ['#090C18', '#12172B', '#818CF8'],
   },
   {
+    id: 'coastal-dusk',
+    label: 'Coastal Dusk',
+    shortLabel: 'Coastal Dusk',
+    mode: 'dark',
+    description: 'Deep petrol slate with coastal teal, apricot & terracotta',
+    swatches: ['#162730', '#213843', '#74B3A8'],
+  },
+  {
     id: 'soft-slate',
     label: 'Soft Slate',
     shortLabel: 'Soft Slate',
@@ -62,6 +70,14 @@ export const THEME_PRESETS: ThemePresetMeta[] = [
     description: 'Low-glare warm paper & charcoal ink',
     swatches: ['#E7E2D9', '#F2EFE9', '#0F766E'],
   },
+  {
+    id: 'sage-olive',
+    label: 'Sage Olive',
+    shortLabel: 'Sage Olive',
+    mode: 'light',
+    description: 'Everforest-inspired low-glare botanical sage',
+    swatches: ['#E5E7DC', '#EFEFE6', '#56684A'],
+  },
 ];
 
 export const DARK_THEME_PRESETS = THEME_PRESETS.filter(
@@ -74,13 +90,13 @@ export const VALID_THEME_PRESET_IDS = new Set<ThemePresetId>(THEME_PRESETS.map((
 
 export function normalizeDarkThemePreset(raw: unknown): DarkThemePresetId {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'cyber-slate' || s === 'obsidian' || s === 'midnight-indigo') return s;
+  if (s === 'cyber-slate' || s === 'obsidian' || s === 'midnight-indigo' || s === 'coastal-dusk') return s;
   return 'cyber-slate';
 }
 
 export function normalizeLightThemePreset(raw: unknown): LightThemePresetId {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'soft-slate' || s === 'warm-stone') return s;
+  if (s === 'soft-slate' || s === 'warm-stone' || s === 'sage-olive') return s;
   return 'soft-slate';
 }
 

@@ -4,8 +4,8 @@ params:
   project: ""
   version: v2.0
   report_theme: soft-slate
-  dark_theme: midnight-indigo
-  light_theme: warm-stone
+  dark_theme: coastal-dusk
+  light_theme: sage-olive
 rmd_template: .engine/dashboard.Rmd
 output_dir: Reports
 database_path: Data/Performance_Vault.db

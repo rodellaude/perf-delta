@@ -1150,8 +1150,8 @@ function requireAdmin(req, res, next) {
 }
 
 function resolveWorkspaceThemes(cfg) {
-  const validDark = ['cyber-slate', 'obsidian', 'midnight-indigo'];
-  const validLight = ['soft-slate', 'warm-stone'];
+  const validDark = ['cyber-slate', 'obsidian', 'midnight-indigo', 'coastal-dusk'];
+  const validLight = ['soft-slate', 'warm-stone', 'sage-olive'];
   const rawReport = String(cfg?.params?.report_theme ?? '').trim().toLowerCase();
   const rawDark = String(cfg?.params?.dark_theme ?? '').trim().toLowerCase();
   const rawLight = String(cfg?.params?.light_theme ?? '').trim().toLowerCase();
@@ -6546,13 +6546,13 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       if (g.version !== undefined) cfg.params.version = String(g.version || 'v2.0');
       if (g.darkTheme !== undefined) {
         const rawD = String(g.darkTheme || '').trim().toLowerCase();
-        cfg.params.dark_theme = ['cyber-slate', 'obsidian', 'midnight-indigo'].includes(rawD)
+        cfg.params.dark_theme = ['cyber-slate', 'obsidian', 'midnight-indigo', 'coastal-dusk'].includes(rawD)
           ? rawD
           : 'cyber-slate';
       }
       if (g.lightTheme !== undefined) {
         const rawL = String(g.lightTheme || '').trim().toLowerCase();
-        cfg.params.light_theme = ['soft-slate', 'warm-stone'].includes(rawL)
+        cfg.params.light_theme = ['soft-slate', 'warm-stone', 'sage-olive'].includes(rawL)
           ? rawL
           : 'soft-slate';
       }

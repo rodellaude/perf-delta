@@ -579,9 +579,12 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
             </span>
           )}
           {summary.overallStatus === 'INFO' && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-[#22D3EE] metric-num">
+            <span
+              className="inline-flex items-center justify-center rounded-full border border-[#06B6D4]/40 bg-[#06B6D4]/15 p-1 text-[#22D3EE]"
+              title="Informational"
+              aria-label="Informational"
+            >
               <Info className="h-3 w-3" />
-              INFORMATIONAL
             </span>
           )}
 
@@ -598,7 +601,7 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
             )}
           </span>
 
-          {activeAi && (
+          {isAdmin && activeAi && (
             <span
               className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10px] font-semibold text-[#A5B4FC]"
               title={

@@ -211,12 +211,12 @@ const ChartObservationPanel: React.FC<{
           <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#22D3EE]">
             Observation
           </span>
-          {obs && (
+          {isAdmin && obs && (
             <span className="rounded border border-[#06B6D4]/30 bg-[#06B6D4]/10 px-1.5 py-0.5 text-[9.5px] font-medium text-[#22D3EE]">
               {obs.provider === 'Manual' ? 'Manual' : `✨ ${obs.provider}`}
             </span>
           )}
-          {obs?.updatedBy && (
+          {isAdmin && obs?.updatedBy && (
             <span className="text-[10px] text-[#9CA3AF]">
               Updated by {obs.updatedBy}
               {obs.updatedAt ? ` · ${obs.updatedAt.slice(0, 16).replace('T', ' ')} UTC` : ''}
