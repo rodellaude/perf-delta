@@ -36,6 +36,25 @@ interface RtOverride {
   threshold: number;
 }
 
+type AiProviderFormat = 'openai-compatible' | 'anthropic' | 'gemini' | 'amplify';
+type AiAuthType = 'bearer' | 'api-key' | 'x-api-key' | 'x-goog-api-key' | 'token' | 'custom' | 'none';
+
+interface AiProviderConfig {
+  id: string;
+  name: string;
+  subtitle?: string;
+  format: AiProviderFormat;
+  url: string;
+  modelId: string;
+  authType: AiAuthType;
+  authHeader: string;
+  envVar?: string;
+  isBuiltin?: boolean;
+  hasKey?: boolean;
+  keyMasked?: string;
+  hasEnvVar?: boolean;
+}
+
 interface SettingsPayload {
   general: {
     project: string;
@@ -51,13 +70,10 @@ interface SettingsPayload {
     outputDir: string;
   };
   ai: {
-    provider: 'gemini' | 'amplify';
+    provider: string;
     aiUrl: string;
     aiModelId: string;
-    providers?: {
-      gemini: { url: string; modelId: string };
-      amplify: { url: string; modelId: string };
-    };
+    providers?: Record<string, AiProviderConfig>;
     aiPromptTemplate: string;
     hasGeminiKey: boolean;
     geminiKeyMasked: string;
@@ -108,8 +124,66 @@ const COMMON_TIMEZONES = [
   'America/Los_Angeles',
 ];
 
-const GEMINI_DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const AMPLIFY_DEFAULT_URL = 'https://amplify.planittesting.com/external/api/completion';
+const AI_FORMAT_OPTIONS: Array<{
+  value: AiProviderFormat;
+  label: string;
+  defaultAuth: AiAuthType;
+  defaultHeader: string;
+  urlPlaceholder: string;
+  modelPlaceholder: string;
+}> = [
+  {
+    value: 'openai-compatible',
+    label: 'OpenAI-Compatible (/chat/completions)',
+    defaultAuth: 'bearer',
+    defaultHeader: 'Authorization',
+    urlPlaceholder: 'https://api.openai.com/v1/chat/completions',
+    modelPlaceholder: 'gpt-4o-mini',
+  },
+  {
+    value: 'anthropic',
+    label: 'Anthropic Claude (/messages)',
+    defaultAuth: 'x-api-key',
+    defaultHeader: 'x-api-key',
+    urlPlaceholder: 'https://api.anthropic.com/v1/messages',
+    modelPlaceholder: 'claude-sonnet-4-20250514',
+  },
+  {
+    value: 'gemini',
+    label: 'Google Gemini (:generateContent)',
+    defaultAuth: 'x-goog-api-key',
+    defaultHeader: 'x-goog-api-key',
+    urlPlaceholder: 'https://generativelanguage.googleapis.com/v1beta/models',
+    modelPlaceholder: 'gemini-2.5-flash',
+  },
+  {
+    value: 'amplify',
+    label: 'Planit Amplify (/completion)',
+    defaultAuth: 'token',
+    defaultHeader: 'token',
+    urlPlaceholder: 'https://amplify.planittesting.com/external/api/completion',
+    modelPlaceholder: 'Model UUID',
+  },
+];
+
+const AI_AUTH_OPTIONS: Array<{ value: AiAuthType; label: string; header: string }> = [
+  { value: 'bearer', label: 'Authorization: Bearer <key>', header: 'Authorization' },
+  { value: 'api-key', label: 'Header: api-key (Azure OpenAI)', header: 'api-key' },
+  { value: 'x-api-key', label: 'Header: x-api-key (Anthropic)', header: 'x-api-key' },
+  { value: 'x-goog-api-key', label: 'Header: x-goog-api-key (Gemini)', header: 'x-goog-api-key' },
+  { value: 'token', label: 'Header: token (Amplify)', header: 'token' },
+  { value: 'custom', label: 'Custom Header Name', header: '' },
+  { value: 'none', label: 'No Auth (Local / Open Gateway)', header: '' },
+];
+
+function slugifyProviderId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   vaultRuns,
@@ -125,11 +199,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [initial, setInitial] = useState<SettingsPayload | null>(null);
   const [draft, setDraft] = useState<SettingsPayload | null>(null);
 
-  // Ephemeral secret inputs (never pre-populated from server)
-  const [newGeminiKey, setNewGeminiKey] = useState('');
-  const [clearGeminiKey, setClearGeminiKey] = useState(false);
-  const [newAmplifyToken, setNewAmplifyToken] = useState('');
-  const [clearAmplifyToken, setClearAmplifyToken] = useState(false);
+  // Ephemeral secret inputs per provider (never pre-populated from server)
+  const [providerKeyDrafts, setProviderKeyDrafts] = useState<Record<string, string>>({});
+  const [clearedProviderKeys, setClearedProviderKeys] = useState<Record<string, boolean>>({});
+
+  // Add Custom AI Provider inline form state
+  const [showAddProvider, setShowAddProvider] = useState(false);
+  const [addProvName, setAddProvName] = useState('');
+  const [addProvFormat, setAddProvFormat] = useState<AiProviderFormat>('openai-compatible');
+  const [addProvUrl, setAddProvUrl] = useState('');
+  const [addProvModel, setAddProvModel] = useState('');
+  const [addProvAuthType, setAddProvAuthType] = useState<AiAuthType>('bearer');
+  const [addProvAuthHeader, setAddProvAuthHeader] = useState('Authorization');
+  const [addProvApiKey, setAddProvApiKey] = useState('');
+  const [addProvError, setAddProvError] = useState<string | null>(null);
 
   // Test AI state
   const [testingAi, setTestingAi] = useState(false);
@@ -309,10 +392,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       setInitial(data.settings);
       setDraft(structuredClone(data.settings));
-      setNewGeminiKey('');
-      setClearGeminiKey(false);
-      setNewAmplifyToken('');
-      setClearAmplifyToken(false);
+      setProviderKeyDrafts({});
+      setClearedProviderKeys({});
+      setShowAddProvider(false);
+      setAddProvError(null);
     } catch (err) {
       setError(
         err instanceof Error
@@ -328,13 +411,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     loadSettings();
   }, []);
 
+  const hasPendingSecretChanges =
+    Object.values(providerKeyDrafts).some((v) => v.trim().length > 0) ||
+    Object.values(clearedProviderKeys).some(Boolean);
+
   const isDirty =
     Boolean(draft && initial) &&
-    (JSON.stringify(draft) !== JSON.stringify(initial) ||
-      newGeminiKey.trim().length > 0 ||
-      clearGeminiKey ||
-      newAmplifyToken.trim().length > 0 ||
-      clearAmplifyToken);
+    (JSON.stringify(draft) !== JSON.stringify(initial) || hasPendingSecretChanges);
 
   const handleSave = async () => {
     if (!draft) return;
@@ -342,6 +425,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setError(null);
     setSavedBanner(null);
     try {
+      const cleanedProviderKeys: Record<string, string> = {};
+      for (const [id, val] of Object.entries(providerKeyDrafts)) {
+        if (val.trim()) cleanedProviderKeys[id] = val.trim();
+      }
+      const clearIds = Object.entries(clearedProviderKeys)
+        .filter(([, cleared]) => cleared)
+        .map(([id]) => id);
+
       const res = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -352,10 +443,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           sources: draft.sources,
           sla: draft.sla,
           secrets: {
-            geminiApiKey: newGeminiKey.trim() || undefined,
-            clearGeminiKey,
-            amplifyToken: newAmplifyToken.trim() || undefined,
-            clearAmplifyToken,
+            providerKeys: cleanedProviderKeys,
+            clearProviderKeys: clearIds,
           },
         }),
       });
@@ -365,10 +454,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       setInitial(data.settings);
       setDraft(structuredClone(data.settings));
-      setNewGeminiKey('');
-      setClearGeminiKey(false);
-      setNewAmplifyToken('');
-      setClearAmplifyToken(false);
+      setProviderKeyDrafts({});
+      setClearedProviderKeys({});
+      setShowAddProvider(false);
       await onSettingsSaved({
         darkTheme: data.settings?.general?.darkTheme,
         lightTheme: data.settings?.general?.lightTheme,
@@ -385,10 +473,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleDiscard = () => {
     if (!initial) return;
     setDraft(structuredClone(initial));
-    setNewGeminiKey('');
-    setClearGeminiKey(false);
-    setNewAmplifyToken('');
-    setClearAmplifyToken(false);
+    setProviderKeyDrafts({});
+    setClearedProviderKeys({});
+    setShowAddProvider(false);
+    setAddProvError(null);
     setTestAiResult(null);
   };
 
@@ -397,15 +485,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTestingAi(true);
     setTestAiResult(null);
     try {
+      const activeId = draft.ai.provider;
+      const activeCfg = draft.ai.providers?.[activeId];
+      const draftKey = (providerKeyDrafts[activeId] || '').trim();
       const res = await fetch('/api/settings/test-ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          provider: draft.ai.provider,
+          provider: activeId,
+          name: activeCfg?.name,
+          format: activeCfg?.format,
+          authType: activeCfg?.authType,
+          authHeader: activeCfg?.authHeader,
           aiUrl: draft.ai.aiUrl,
           aiModelId: draft.ai.aiModelId,
-          geminiApiKey: newGeminiKey.trim() || undefined,
-          amplifyToken: newAmplifyToken.trim() || undefined,
+          apiKey: draftKey || undefined,
         }),
       });
       const data = await res.json();
@@ -1008,232 +1102,598 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
 
             {/* Explicit Active Provider Selector */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[#9CA3AF]">
-                Active AI Provider (explicitly chosen — no automatic fallback)
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 max-w-lg">
-                {(['gemini', 'amplify'] as const).map((p) => {
-                  const active = draft.ai.provider === p;
-                  const savedProviders = draft.ai.providers ?? {
-                    gemini: { url: GEMINI_DEFAULT_URL, modelId: 'gemini-2.5-flash' },
-                    amplify: { url: AMPLIFY_DEFAULT_URL, modelId: '19b89d52-23cf-463d-a5bb-c2896a0f8661' },
-                  };
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => {
-                        const nextProviders = {
-                          ...savedProviders,
-                          [draft.ai.provider]: {
-                            url: draft.ai.aiUrl,
-                            modelId: draft.ai.aiModelId,
-                          },
-                        };
-                        setTestAiResult(null);
-                        setDraft({
-                          ...draft,
-                          ai: {
-                            ...draft.ai,
-                            provider: p,
-                            providers: nextProviders,
-                            aiUrl: nextProviders[p].url,
-                            aiModelId: nextProviders[p].modelId,
-                          },
-                        });
-                      }}
-                      className={`flex items-start justify-between rounded-md border px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                        active
-                          ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#22D3EE]'
-                          : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-semibold">
-                          {p === 'gemini' ? 'Google Gemini' : 'Planit Amplify'}
-                        </div>
-                        <div className="mt-0.5 text-[10px] opacity-75">
-                          {p === 'gemini' ? 'gemini-2.5-flash / pro' : 'Enterprise Completion API'}
-                        </div>
+            {(() => {
+              const providersMap = draft.ai.providers ?? {};
+              const providerList = Object.values(providersMap);
+              const activeId = draft.ai.provider;
+              const activeCfg: AiProviderConfig = providersMap[activeId] ?? {
+                id: activeId,
+                name: activeId,
+                format: 'openai-compatible',
+                url: draft.ai.aiUrl,
+                modelId: draft.ai.aiModelId,
+                authType: 'bearer',
+                authHeader: 'Authorization',
+                isBuiltin: false,
+              };
+
+              const updateActiveProvider = (patch: Partial<AiProviderConfig>) => {
+                const updated: AiProviderConfig = { ...activeCfg, ...patch };
+                setDraft({
+                  ...draft,
+                  ai: {
+                    ...draft.ai,
+                    aiUrl: updated.url,
+                    aiModelId: updated.modelId,
+                    providers: {
+                      ...providersMap,
+                      [activeId]: updated,
+                    },
+                  },
+                });
+              };
+
+              const handleSelectProvider = (targetId: string) => {
+                const target = providersMap[targetId];
+                if (!target) return;
+                const nextProviders = {
+                  ...providersMap,
+                  [activeId]: {
+                    ...activeCfg,
+                    url: draft.ai.aiUrl,
+                    modelId: draft.ai.aiModelId,
+                  },
+                };
+                setTestAiResult(null);
+                setDraft({
+                  ...draft,
+                  ai: {
+                    ...draft.ai,
+                    provider: targetId,
+                    providers: nextProviders,
+                    aiUrl: target.url,
+                    aiModelId: target.modelId,
+                  },
+                });
+              };
+
+              const handleDeleteCustomProvider = (targetId: string) => {
+                const target = providersMap[targetId];
+                if (!target || target.isBuiltin) return;
+                const nextProviders = { ...providersMap };
+                delete nextProviders[targetId];
+                const nextActiveId =
+                  activeId === targetId
+                    ? (nextProviders.gemini ? 'gemini' : Object.keys(nextProviders)[0] || 'gemini')
+                    : activeId;
+                const nextActive = nextProviders[nextActiveId];
+                setTestAiResult(null);
+                setProviderKeyDrafts((prev) => {
+                  const copy = { ...prev };
+                  delete copy[targetId];
+                  return copy;
+                });
+                setClearedProviderKeys((prev) => ({ ...prev, [targetId]: true }));
+                setDraft({
+                  ...draft,
+                  ai: {
+                    ...draft.ai,
+                    provider: nextActiveId,
+                    providers: nextProviders,
+                    aiUrl: nextActive?.url || '',
+                    aiModelId: nextActive?.modelId || '',
+                  },
+                });
+              };
+
+              const handleAddCustomProvider = () => {
+                setAddProvError(null);
+                const name = addProvName.trim();
+                const url = addProvUrl.trim();
+                const modelId = addProvModel.trim();
+                if (!name) {
+                  setAddProvError('Enter a Display Name (e.g. Azure OpenAI, Groq, LiteLLM).');
+                  return;
+                }
+                const id = slugifyProviderId(name);
+                if (!id) {
+                  setAddProvError('Display Name must contain at least one letter or number.');
+                  return;
+                }
+                if (providersMap[id]) {
+                  setAddProvError(`A provider with ID "${id}" already exists. Choose a different name.`);
+                  return;
+                }
+                if (!url) {
+                  setAddProvError('Enter an Endpoint URL (https://...).');
+                  return;
+                }
+                if (!modelId) {
+                  setAddProvError('Enter a Model ID.');
+                  return;
+                }
+
+                const newEntry: AiProviderConfig = {
+                  id,
+                  name,
+                  subtitle:
+                    addProvFormat === 'openai-compatible'
+                      ? 'OpenAI-Compatible API'
+                      : addProvFormat === 'anthropic'
+                      ? 'Anthropic Messages API'
+                      : addProvFormat === 'gemini'
+                      ? 'Gemini API'
+                      : 'Amplify API',
+                  format: addProvFormat,
+                  url,
+                  modelId,
+                  authType: addProvAuthType,
+                  authHeader: addProvAuthHeader.trim(),
+                  isBuiltin: false,
+                  hasKey: false,
+                  keyMasked: '',
+                  hasEnvVar: false,
+                };
+
+                const nextProviders = {
+                  ...providersMap,
+                  [activeId]: {
+                    ...activeCfg,
+                    url: draft.ai.aiUrl,
+                    modelId: draft.ai.aiModelId,
+                  },
+                  [id]: newEntry,
+                };
+
+                if (addProvApiKey.trim()) {
+                  setProviderKeyDrafts((prev) => ({ ...prev, [id]: addProvApiKey.trim() }));
+                }
+                setClearedProviderKeys((prev) => {
+                  const copy = { ...prev };
+                  delete copy[id];
+                  return copy;
+                });
+
+                setDraft({
+                  ...draft,
+                  ai: {
+                    ...draft.ai,
+                    provider: id,
+                    providers: nextProviders,
+                    aiUrl: newEntry.url,
+                    aiModelId: newEntry.modelId,
+                  },
+                });
+                setAddProvName('');
+                setAddProvUrl('');
+                setAddProvModel('');
+                setAddProvApiKey('');
+                setAddProvFormat('openai-compatible');
+                setAddProvAuthType('bearer');
+                setAddProvAuthHeader('Authorization');
+                setShowAddProvider(false);
+                setTestAiResult(null);
+              };
+
+              const activeKeyDraft = providerKeyDrafts[activeId] || '';
+              const activeKeyCleared = Boolean(clearedProviderKeys[activeId]);
+
+              return (
+                <>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] font-medium text-[#9CA3AF]">
+                        Active AI Provider (explicitly chosen — no automatic fallback)
                       </div>
-                      {active && (
-                        <span className="rounded-full border border-[#10B981]/40 bg-[#10B981]/20 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-[#34D399]">
-                          Active
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddProvider((v) => !v);
+                          setAddProvError(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-2.5 py-1 text-[11px] font-medium text-[#22D3EE] hover:bg-[#06B6D4]/20"
+                      >
+                        {showAddProvider ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                        {showAddProvider ? 'Cancel' : 'Add Custom Provider'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      {providerList.map((p) => {
+                        const active = draft.ai.provider === p.id;
+                        const keyReady =
+                          p.authType === 'none' ||
+                          Boolean(providerKeyDrafts[p.id]?.trim()) ||
+                          (Boolean(p.hasKey) && !clearedProviderKeys[p.id]) ||
+                          Boolean(p.hasEnvVar);
+                        return (
+                          <div
+                            key={p.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => handleSelectProvider(p.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleSelectProvider(p.id);
+                              }
+                            }}
+                            className={`relative flex flex-col justify-between rounded-md border px-3 py-2.5 text-left text-xs font-medium cursor-pointer transition-colors ${
+                              active
+                                ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#22D3EE]'
+                                : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">{p.name}</div>
+                                <div className="mt-0.5 truncate text-[10px] opacity-75">
+                                  {p.subtitle || p.format}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {active && (
+                                  <span className="rounded-full border border-[#10B981]/40 bg-[#10B981]/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#34D399]">
+                                    Active
+                                  </span>
+                                )}
+                                {!p.isBuiltin && (
+                                  <button
+                                    type="button"
+                                    title={`Delete custom provider ${p.name}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteCustomProvider(p.id);
+                                    }}
+                                    className="rounded p-0.5 text-[#9CA3AF] hover:bg-[#EF4444]/15 hover:text-[#EF4444]"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="mt-2 flex items-center justify-between text-[10px]">
+                              <span className="opacity-70">{p.isBuiltin ? 'Built-in' : 'Custom'}</span>
+                              <span className={keyReady ? 'text-[#34D399]' : 'text-[#9CA3AF]'}>
+                                {p.authType === 'none'
+                                  ? 'No Auth'
+                                  : keyReady
+                                  ? 'Key ready'
+                                  : 'Key needed'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Inline Add Custom AI Provider Form */}
+                  {showAddProvider && (
+                    <div className="rounded-md border border-[#06B6D4]/40 bg-[#0B0F19]/90 p-3.5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold text-[#22D3EE]">
+                          Add Custom AI Provider
+                        </div>
+                        <span className="text-[10.5px] text-[#9CA3AF]">
+                          Works with OpenAI-compatible gateways (Azure, Groq, OpenRouter, LiteLLM, vLLM, Ollama), Anthropic, Gemini, or Amplify
                         </span>
+                      </div>
+
+                      {addProvError && (
+                        <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 px-2.5 py-1.5 text-[11px] text-[#FCA5A5]">
+                          {addProvError}
+                        </div>
                       )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div>
-                <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
-                  {draft.ai.provider === 'gemini' ? 'Gemini' : 'Amplify'} Endpoint URL
-                </label>
-                <input
-                  type="text"
-                  value={draft.ai.aiUrl}
-                  onChange={(e) => {
-                    const nextUrl = e.target.value;
-                    const baseProviders = draft.ai.providers ?? {
-                      gemini: { url: GEMINI_DEFAULT_URL, modelId: 'gemini-2.5-flash' },
-                      amplify: { url: AMPLIFY_DEFAULT_URL, modelId: '19b89d52-23cf-463d-a5bb-c2896a0f8661' },
-                    };
-                    setDraft({
-                      ...draft,
-                      ai: {
-                        ...draft.ai,
-                        aiUrl: nextUrl,
-                        providers: {
-                          ...baseProviders,
-                          [draft.ai.provider]: {
-                            ...baseProviders[draft.ai.provider],
-                            url: nextUrl,
-                          },
-                        },
-                      },
-                    });
-                  }}
-                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
-                />
-              </div>
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            Display Name
+                          </label>
+                          <input
+                            type="text"
+                            value={addProvName}
+                            onChange={(e) => setAddProvName(e.target.value)}
+                            placeholder="e.g. Azure OpenAI, Groq, Internal LiteLLM"
+                            className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                          />
+                        </div>
 
-              <div>
-                <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
-                  {draft.ai.provider === 'gemini' ? 'Gemini' : 'Amplify'} Model ID
-                </label>
-                <input
-                  type="text"
-                  value={draft.ai.aiModelId}
-                  onChange={(e) => {
-                    const nextModel = e.target.value;
-                    const baseProviders = draft.ai.providers ?? {
-                      gemini: { url: GEMINI_DEFAULT_URL, modelId: 'gemini-2.5-flash' },
-                      amplify: { url: AMPLIFY_DEFAULT_URL, modelId: '19b89d52-23cf-463d-a5bb-c2896a0f8661' },
-                    };
-                    setDraft({
-                      ...draft,
-                      ai: {
-                        ...draft.ai,
-                        aiModelId: nextModel,
-                        providers: {
-                          ...baseProviders,
-                          [draft.ai.provider]: {
-                            ...baseProviders[draft.ai.provider],
-                            modelId: nextModel,
-                          },
-                        },
-                      },
-                    });
-                  }}
-                  placeholder={draft.ai.provider === 'gemini' ? 'gemini-2.5-flash' : 'Model UUID'}
-                  className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
-                />
-              </div>
-            </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            API Wire Format
+                          </label>
+                          <select
+                            value={addProvFormat}
+                            onChange={(e) => {
+                              const nextFmt = e.target.value as AiProviderFormat;
+                              const meta = AI_FORMAT_OPTIONS.find((o) => o.value === nextFmt);
+                              setAddProvFormat(nextFmt);
+                              if (meta) {
+                                setAddProvAuthType(meta.defaultAuth);
+                                setAddProvAuthHeader(meta.defaultHeader);
+                              }
+                            }}
+                            className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                          >
+                            {AI_FORMAT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
 
-            {/* Secrets Card */}
-            <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/80 p-3.5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#F9FAFB]">
-                <KeyRound className="h-3.5 w-3.5 text-[#F59E0B]" />
-                API Credentials (stored in git-ignored <code className="text-[#22D3EE]">secrets.yaml</code>)
-              </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            Endpoint URL
+                          </label>
+                          <input
+                            type="text"
+                            value={addProvUrl}
+                            onChange={(e) => setAddProvUrl(e.target.value)}
+                            placeholder={
+                              AI_FORMAT_OPTIONS.find((o) => o.value === addProvFormat)?.urlPlaceholder
+                            }
+                            className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                          />
+                        </div>
 
-              {draft.ai.provider === 'gemini' ? (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="text-[#9CA3AF]">
-                      Gemini API Key Status:{' '}
-                      {clearGeminiKey ? (
-                        <strong className="text-[#F59E0B]">Will be cleared on save</strong>
-                      ) : draft.ai.hasGeminiKey ? (
-                        <strong className="text-[#10B981]">
-                          Saved ({draft.ai.geminiKeyMasked})
-                        </strong>
-                      ) : draft.ai.hasGeminiEnvVar ? (
-                        <strong className="text-[#06B6D4]">Using GEMINI_API_KEY env var</strong>
-                      ) : (
-                        <strong className="text-[#EF4444]">Not configured</strong>
-                      )}
-                    </span>
-                    {draft.ai.hasGeminiKey && !clearGeminiKey && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClearGeminiKey(true);
-                          setNewGeminiKey('');
-                        }}
-                        className="text-[11px] text-[#EF4444] hover:underline"
-                      >
-                        Clear saved key
-                      </button>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            Model ID
+                          </label>
+                          <input
+                            type="text"
+                            value={addProvModel}
+                            onChange={(e) => setAddProvModel(e.target.value)}
+                            placeholder={
+                              AI_FORMAT_OPTIONS.find((o) => o.value === addProvFormat)?.modelPlaceholder
+                            }
+                            className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            Authentication Header
+                          </label>
+                          <select
+                            value={addProvAuthType}
+                            onChange={(e) => {
+                              const nextAuth = e.target.value as AiAuthType;
+                              const meta = AI_AUTH_OPTIONS.find((o) => o.value === nextAuth);
+                              setAddProvAuthType(nextAuth);
+                              if (meta && nextAuth !== 'custom') setAddProvAuthHeader(meta.header);
+                            }}
+                            className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                          >
+                            {AI_AUTH_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {addProvAuthType === 'custom' ? (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                              Custom Header Name
+                            </label>
+                            <input
+                              type="text"
+                              value={addProvAuthHeader}
+                              onChange={(e) => setAddProvAuthHeader(e.target.value)}
+                              placeholder="e.g. X-Custom-Api-Key"
+                              className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                              API Key / Token (Optional now — saved to secrets.yaml)
+                            </label>
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              disabled={addProvAuthType === 'none'}
+                              value={addProvApiKey}
+                              onChange={(e) => setAddProvApiKey(e.target.value)}
+                              placeholder={
+                                addProvAuthType === 'none'
+                                  ? 'Not required (No Auth selected)'
+                                  : 'Paste API key or token...'
+                              }
+                              className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] disabled:opacity-50 focus:border-[#06B6D4] focus:outline-none"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddProvider(false);
+                            setAddProvError(null);
+                          }}
+                          className="rounded-md border border-[#1F2937] px-3 py-1.5 text-xs text-[#9CA3AF] hover:text-[#F9FAFB]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomProvider}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#06B6D4] px-3 py-1.5 text-xs font-semibold text-[#0B0F19] hover:bg-[#22D3EE]"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Add &amp; Select Provider
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Provider Endpoint & Model Config */}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                        {activeCfg.name} Endpoint URL
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.ai.aiUrl}
+                        onChange={(e) => updateActiveProvider({ url: e.target.value })}
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                        {activeCfg.name} Model ID
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.ai.aiModelId}
+                        onChange={(e) => updateActiveProvider({ modelId: e.target.value })}
+                        placeholder={
+                          AI_FORMAT_OPTIONS.find((o) => o.value === activeCfg.format)?.modelPlaceholder ||
+                          'Model ID'
+                        }
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                      />
+                    </div>
+
+                    {!activeCfg.isBuiltin && (
+                      <>
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            API Wire Format
+                          </label>
+                          <select
+                            value={activeCfg.format}
+                            onChange={(e) => {
+                              const nextFmt = e.target.value as AiProviderFormat;
+                              updateActiveProvider({ format: nextFmt });
+                            }}
+                            className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                          >
+                            {AI_FORMAT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#9CA3AF] mb-1">
+                            Authentication Header
+                          </label>
+                          <div className="flex gap-2">
+                            <select
+                              value={activeCfg.authType}
+                              onChange={(e) => {
+                                const nextAuth = e.target.value as AiAuthType;
+                                const meta = AI_AUTH_OPTIONS.find((o) => o.value === nextAuth);
+                                updateActiveProvider({
+                                  authType: nextAuth,
+                                  authHeader:
+                                    nextAuth === 'custom' ? activeCfg.authHeader : meta?.header || '',
+                                });
+                              }}
+                              className="flex-1 rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                            >
+                              {AI_AUTH_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            {activeCfg.authType === 'custom' && (
+                              <input
+                                type="text"
+                                value={activeCfg.authHeader}
+                                onChange={(e) => updateActiveProvider({ authHeader: e.target.value })}
+                                placeholder="Header name"
+                                className="w-40 rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={newGeminiKey}
-                    onChange={(e) => {
-                      setNewGeminiKey(e.target.value);
-                      if (e.target.value) setClearGeminiKey(false);
-                    }}
-                    placeholder={
-                      draft.ai.hasGeminiKey
-                        ? 'Leave blank to keep existing key, or paste new key to replace...'
-                        : 'Paste your Gemini API key (AIza...)'
-                    }
-                    className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="text-[#9CA3AF]">
-                      Amplify Token Status:{' '}
-                      {clearAmplifyToken ? (
-                        <strong className="text-[#F59E0B]">Will be cleared on save</strong>
-                      ) : draft.ai.hasAmplifyToken ? (
-                        <strong className="text-[#10B981]">
-                          Saved ({draft.ai.amplifyTokenMasked})
-                        </strong>
-                      ) : (
-                        <strong className="text-[#EF4444]">Not configured</strong>
-                      )}
-                    </span>
-                    {draft.ai.hasAmplifyToken && !clearAmplifyToken && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClearAmplifyToken(true);
-                          setNewAmplifyToken('');
-                        }}
-                        className="text-[11px] text-[#EF4444] hover:underline"
-                      >
-                        Clear saved token
-                      </button>
+
+                  {/* Unified Secrets Card */}
+                  <div className="rounded-md border border-[#1F2937] bg-[#0B0F19]/80 p-3.5 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#F9FAFB]">
+                      <KeyRound className="h-3.5 w-3.5 text-[#F59E0B]" />
+                      API Credentials (stored in git-ignored <code className="text-[#22D3EE]">secrets.yaml</code>)
+                    </div>
+
+                    {activeCfg.authType === 'none' ? (
+                      <p className="text-[11px] text-[#9CA3AF]">
+                        Authentication is set to <strong className="text-[#F9FAFB]">No Auth</strong> for{' '}
+                        {activeCfg.name}. No API key will be sent with requests.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[#9CA3AF]">
+                            {activeCfg.name} Key Status:{' '}
+                            {activeKeyCleared ? (
+                              <strong className="text-[#F59E0B]">Will be cleared on save</strong>
+                            ) : activeCfg.hasKey ? (
+                              <strong className="text-[#10B981]">
+                                Saved ({activeCfg.keyMasked})
+                              </strong>
+                            ) : activeCfg.hasEnvVar && activeCfg.envVar ? (
+                              <strong className="text-[#06B6D4]">
+                                Using {activeCfg.envVar} env var
+                              </strong>
+                            ) : (
+                              <strong className="text-[#EF4444]">Not configured</strong>
+                            )}
+                          </span>
+                          {activeCfg.hasKey && !activeKeyCleared && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setClearedProviderKeys((prev) => ({ ...prev, [activeId]: true }));
+                                setProviderKeyDrafts((prev) => ({ ...prev, [activeId]: '' }));
+                              }}
+                              className="text-[11px] text-[#EF4444] hover:underline"
+                            >
+                              Clear saved key
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          value={activeKeyDraft}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setProviderKeyDrafts((prev) => ({ ...prev, [activeId]: val }));
+                            if (val) {
+                              setClearedProviderKeys((prev) => ({ ...prev, [activeId]: false }));
+                            }
+                          }}
+                          placeholder={
+                            activeCfg.hasKey
+                              ? 'Leave blank to keep existing key, or paste new key to replace...'
+                              : `Paste your ${activeCfg.name} API key or token...`
+                          }
+                          className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
+                        />
+                      </div>
                     )}
                   </div>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={newAmplifyToken}
-                    onChange={(e) => {
-                      setNewAmplifyToken(e.target.value);
-                      if (e.target.value) setClearAmplifyToken(false);
-                    }}
-                    placeholder={
-                      draft.ai.hasAmplifyToken
-                        ? 'Leave blank to keep existing token, or paste new token to replace...'
-                        : 'Paste your Amplify API token...'
-                    }
-                    className="w-full rounded-md border border-[#1F2937] bg-[#111827] px-2.5 py-1.5 text-xs text-[#F9FAFB] placeholder:text-[#6B7280] focus:border-[#06B6D4] focus:outline-none"
-                  />
-                </div>
-              )}
-            </div>
+                </>
+              );
+            })()}
 
             {/* Collapsible Prompt Template */}
             <div className="pt-1">

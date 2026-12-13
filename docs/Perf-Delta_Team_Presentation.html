@@ -1,0 +1,1198 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Perf-Delta — Team Presentation (10-Minute Overview)</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-grad-1: rgba(6, 182, 212, 0.14);
+      --bg-grad-2: rgba(99, 102, 241, 0.12);
+      --surface: #111a2e;
+      --surface-2: #16223a;
+      --border: #233252;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --text-soft: #cbd5e1;
+      --accent: #22d3ee;
+      --accent-soft: rgba(34, 211, 238, 0.14);
+      --indigo: #818cf8;
+      --green: #34d399;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber: #fbbf24;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --red: #f87171;
+      --red-bg: rgba(239, 68, 68, 0.14);
+      --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    html[data-theme="light"] {
+      --bg: #eef2f6;
+      --bg-grad-1: rgba(14, 116, 144, 0.08);
+      --bg-grad-2: rgba(79, 70, 229, 0.06);
+      --surface: #f8fafc;
+      --surface-2: #e9eff5;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-soft: #334155;
+      --accent: #0e7490;
+      --accent-soft: rgba(14, 116, 144, 0.12);
+      --indigo: #4f46e5;
+      --green: #059669;
+      --green-bg: rgba(5, 150, 105, 0.12);
+      --amber: #d97706;
+      --amber-bg: rgba(217, 119, 6, 0.12);
+      --red: #dc2626;
+      --red-bg: rgba(220, 38, 38, 0.11);
+      --shadow: 0 18px 40px rgba(15, 23, 42, 0.1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* Top Control Bar */
+    .topbar {
+      height: 48px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13px;
+      z-index: 20;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent), var(--indigo));
+      box-shadow: 0 0 12px var(--accent);
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      background: var(--surface-2);
+      color: var(--text-soft);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .timer-pill {
+      font-variant-numeric: tabular-nums;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .timer-pill.warn { color: var(--amber); border-color: var(--amber); }
+    .timer-pill.over { color: var(--red); border-color: var(--red); }
+
+    /* Stage */
+    .stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 28px;
+      position: relative;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 12% 14%, var(--bg-grad-1), transparent 42%),
+        radial-gradient(circle at 88% 85%, var(--bg-grad-2), transparent 45%),
+        var(--bg);
+    }
+
+    .deck {
+      width: min(1220px, 100%);
+      height: min(686px, calc(100vh - 110px));
+      position: relative;
+    }
+
+    body.notes-open .deck {
+      height: min(560px, calc(100vh - 235px));
+    }
+
+    .slide {
+      position: absolute;
+      inset: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      padding: 42px 52px 34px;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+
+    .slide.active {
+      display: flex;
+      animation: fadeIn 0.22s ease;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .slide-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+
+    h1 {
+      font-size: clamp(32px, 3.6vw, 48px);
+      line-height: 1.12;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    h2 {
+      font-size: clamp(24px, 2.5vw, 34px);
+      line-height: 1.18;
+      font-weight: 800;
+      letter-spacing: -0.015em;
+    }
+
+    .subtitle {
+      font-size: clamp(15px, 1.35vw, 18px);
+      color: var(--text-muted);
+      line-height: 1.5;
+      margin-top: 8px;
+      max-width: 780px;
+    }
+
+    .time-chip {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+      white-space: nowrap;
+    }
+
+    .slide-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 18px;
+      min-height: 0;
+    }
+
+    .slide-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      margin-top: 14px;
+    }
+
+    /* Layout helpers */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+
+    .card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-accent {
+      border-color: var(--accent);
+      background: linear-gradient(160deg, var(--accent-soft), var(--surface-2));
+    }
+
+    .card-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+
+    .card h3 {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .card p {
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--text-muted);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+
+    .pill-green { background: var(--green-bg); color: var(--green); border: 1px solid var(--green); }
+    .pill-amber { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber); }
+    .pill-red { background: var(--red-bg); color: var(--red); border: 1px solid var(--red); }
+    .pill-cyan { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); }
+
+    /* Hero Slide */
+    .hero-wrap {
+      display: grid;
+      grid-template-columns: 1.35fr 0.95fr;
+      gap: 32px;
+      align-items: center;
+      flex: 1;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .stat-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+
+    .stat-num {
+      font-size: 28px;
+      font-weight: 800;
+      color: var(--accent);
+      line-height: 1.1;
+    }
+
+    .stat-label {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 6px;
+      line-height: 1.35;
+    }
+
+    /* Mock Executive Summary & Apdex */
+    .mock-banner {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--green);
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .apdex-scale {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .apdex-band {
+      border-radius: 10px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+    }
+
+    .apdex-band strong { display: block; font-size: 14px; margin-bottom: 4px; }
+    .apdex-band span { font-size: 12.5px; color: var(--text-muted); line-height: 1.35; display: block; }
+
+    /* Comparison Row */
+    .delta-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      background: var(--surface-2);
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .delta-table th, .delta-table td {
+      padding: 13px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .delta-table th {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      background: rgba(0, 0, 0, 0.12);
+    }
+
+    html[data-theme="light"] .delta-table th {
+      background: rgba(15, 23, 42, 0.04);
+    }
+
+    .delta-table tr:last-child td { border-bottom: none; }
+
+    /* Drilldown Flow */
+    .flow {
+      display: grid;
+      grid-template-columns: 1fr 40px 1fr 40px 1fr;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .flow-arrow {
+      text-align: center;
+      font-size: 26px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .flow-step {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      min-height: 175px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .flow-num {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      text-transform: uppercase;
+    }
+
+    .callout-bar {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-size: 14px;
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    /* Demo checklist */
+    .demo-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+
+    .demo-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #0b1120;
+      font-weight: 800;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Presenter Notes Drawer */
+    .notes-panel {
+      height: 132px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 12px 24px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+
+    body.notes-open .notes-panel { display: flex; }
+
+    .notes-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .notes-text {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--text-soft);
+    }
+
+    /* Progress bar */
+    .progress-track {
+      height: 3px;
+      background: var(--border);
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), var(--indigo));
+      transition: width 0.2s ease;
+    }
+
+    /* Slide Grid Overview Modal */
+    .grid-modal {
+      position: fixed;
+      inset: 48px 0 0 0;
+      background: rgba(8, 12, 24, 0.92);
+      z-index: 50;
+      display: none;
+      padding: 28px;
+      overflow-y: auto;
+    }
+
+    .grid-modal.open { display: block; }
+
+    .grid-modal-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+    }
+
+    .thumb {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .thumb:hover { border-color: var(--accent); transform: translateY(-2px); }
+    .thumb.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .thumb-num { font-size: 11px; font-weight: 700; color: var(--accent); text-transform: uppercase; }
+    .thumb-title { font-size: 15px; font-weight: 700; margin-top: 6px; color: var(--text); }
+    .thumb-time { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
+
+    /* Print / Export to PDF */
+    @media print {
+      @page { size: 13.333in 7.5in; margin: 0; }
+      body {
+        background: #ffffff !important;
+        overflow: visible !important;
+        display: block !important;
+      }
+      .topbar, .notes-panel, .progress-track, .grid-modal { display: none !important; }
+      .stage { display: block !important; padding: 0 !important; background: none !important; }
+      .deck { width: 100% !important; height: auto !important; }
+      .slide {
+        position: relative !important;
+        display: flex !important;
+        width: 13.333in !important;
+        height: 7.5in !important;
+        border-radius: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        page-break-after: always;
+        break-after: page;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .slide:last-child { page-break-after: auto; break-after: auto; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Top Controls -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>Perf-Delta · Team Overview</span>
+      <span style="color:var(--text-muted); font-weight:500;" id="slideCounter">Slide 1 / 10</span>
+    </div>
+    <div class="controls">
+      <button class="timer-pill" id="timerBtn" title="Click or press T to start/pause 10-minute timer">10:00</button>
+      <button class="btn" id="prevBtn" title="Previous slide (←)">← Prev</button>
+      <button class="btn" id="nextBtn" title="Next slide (→)">Next →</button>
+      <button class="btn" id="notesBtn" title="Toggle Presenter Notes (S)">Notes (S)</button>
+      <button class="btn" id="gridBtn" title="Slide Overview (G)">Grid (G)</button>
+      <button class="btn" id="themeBtn" title="Switch Light / Dark theme (L)">Light Mode</button>
+      <button class="btn" id="fsBtn" title="Fullscreen (F)">Fullscreen</button>
+      <button class="btn" id="printBtn" title="Print or Save as PDF (Ctrl+P)">PDF</button>
+    </div>
+  </header>
+
+  <div class="progress-track"><div class="progress-fill" id="progressFill" style="width:10%"></div></div>
+
+  <!-- Slide Stage -->
+  <main class="stage">
+    <div class="deck" id="deck">
+
+      <!-- SLIDE 1 -->
+      <section class="slide active" data-title="Perf-Delta: Performance Clarity for Everyone" data-time="0:30" data-notes="Welcome everyone! Today I want to show you Perf-Delta in 10 minutes. In short, it's our new interactive dashboard that turns raw load-test results into clear, plain-English answers about whether our applications are fast, stable, and ready to release — without needing to dig through spreadsheets or wait on technical reports.">
+        <div class="hero-wrap">
+          <div>
+            <span class="eyebrow">Team Presentation · 10 Minutes</span>
+            <h1>Perf-Delta</h1>
+            <p class="subtitle" style="font-size:21px; color:var(--text-soft); margin-top:14px;">
+              Turning raw performance test results into <strong style="color:var(--accent);">clear, plain-English release decisions</strong> — for everyone on the team.
+            </p>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:26px;">
+              <span class="pill pill-cyan">No Login to View</span>
+              <span class="pill pill-green">Plain-English Summaries</span>
+              <span class="pill pill-amber">1-Click HTML &amp; Excel Exports</span>
+            </div>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-box">
+              <div class="stat-num">30 sec</div>
+              <div class="stat-label">To see if a release is fast, stable, and ready to ship</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-num">4×</div>
+              <div class="stat-label">Past releases compared side-by-side in one view</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-num">6+</div>
+              <div class="stat-label">Testing tools supported out of the box (plus custom files)</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-num">1 Click</div>
+              <div class="stat-label">To share a live link, offline HTML report, or formatted Excel workbook</div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Use ← / → keys to navigate · Press S for speaker notes · Press F for fullscreen</span>
+          <span>Slide 1 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 2 -->
+      <section class="slide" data-title="Why Performance Reports Usually Slow Teams Down" data-time="1:00" data-notes="Before showing what Perf-Delta does, think about how performance test results are usually shared. We often get huge spreadsheets, jargon-heavy screenshots, or static PDFs. If a delivery lead asks 'Wait, did Checkout get slower compared to last month?', someone has to go back, filter raw data, and regenerate charts. That back-and-forth slows down go/no-go decisions.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">The Challenge</span>
+            <h2>Why Performance Reports Usually Slow Teams Down</h2>
+            <p class="subtitle">Load testing generates millions of data points — but teams just need clear answers.</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-icon">1</div>
+              <h3>Too Much Technical Jargon</h3>
+              <p>Raw spreadsheets full of millisecond columns and technical labels make it hard for non-engineers to tell if users will actually notice a problem.</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">2</div>
+              <h3>Waiting on Follow-Up Questions</h3>
+              <p>Asking <em>"Which app slowed down?"</em> or <em>"How does this compare to last release?"</em> usually means waiting for someone to manually re-slice data.</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">3</div>
+              <h3>Static Files Go Stale Fast</h3>
+              <p>Emailed PDFs and slide screenshots freeze one view in time — you can't click into a slow journey, filter out noise, or check historical trends.</p>
+            </div>
+          </div>
+          <div class="callout-bar">
+            <strong>Our Goal:</strong> Give delivery leads, BAs, product owners, and engineers <strong>one shared view</strong> where everyone can understand test results in seconds.
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 2 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 3 -->
+      <section class="slide" data-title="Meet Perf-Delta" data-time="1:00" data-notes="Perf-Delta solves this with three simple ideas. First, it leads with a plain-English summary so you immediately get the bottom line. Second, it's a live web dashboard where anyone can click, filter, and compare releases without breaking anything. Third, it works with whichever load-testing tool a project uses — JMeter, k6, NeoLoad, LoadRunner, and more.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">The Solution</span>
+            <h2>Meet Perf-Delta: One Place for Release Confidence</h2>
+            <p class="subtitle">Designed so both non-technical stakeholders and performance engineers speak the same language.</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card card-accent">
+              <div class="card-icon">A</div>
+              <h3>Plain-English Answers First</h3>
+              <p>Every test run opens with a clear Executive Summary: what passed, what slowed down, and what needs attention — in everyday language.</p>
+            </div>
+            <div class="card card-accent">
+              <div class="card-icon">B</div>
+              <h3>Click-to-Explore Dashboard</h3>
+              <p>Open one web link in your browser. Filter by app or user journey, compare past builds, and click any row to see the full story.</p>
+            </div>
+            <div class="card card-accent">
+              <div class="card-icon">C</div>
+              <h3>Works With Any Testing Tool</h3>
+              <p>Whether a team runs JMeter, k6, NeoLoad, LoadRunner, Gatling, or Locust, all results land in the exact same easy-to-read format.</p>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 3 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 4 -->
+      <section class="slide" data-title="Read Any Test Run in 30 Seconds" data-time="1:00" data-notes="When you open Perf-Delta, you don't have to hunt for the verdict. Right at the top is the Executive Summary, a simple Passed/Degraded/Failed badge, and the Apdex score. Think of Apdex as a 0-to-1 'User Happiness' score — 0.94+ means virtually every user had a fast, smooth experience, while below 0.70 means users will feel real sluggishness. You can even hover over Apdex anytime for a plain-English reminder.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Overview Tab</span>
+            <h2>Read Any Test Run in 30 Seconds</h2>
+            <p class="subtitle">Bottom-line verdict up front, backed by a simple 0–1 User Happiness Score (Apdex).</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="mock-banner">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span class="pill pill-green">PASSED</span>
+                <span class="pill pill-cyan">Apdex 0.96 · Excellent</span>
+              </div>
+              <span style="font-size:12px; color:var(--text-muted);">Hover over any badge or metric for a plain-English tooltip</span>
+            </div>
+            <p style="font-size:15px; line-height:1.55; color:var(--text-soft);">
+              <strong>Executive Summary:</strong> The system handled <strong>300 concurrent users</strong> cleanly for <strong>60 minutes</strong> with <strong>0.02% errors</strong>. Login and Search were <strong>14% faster</strong> than last release; only <em>Report Export</em> needs a quick look before peak season.
+            </p>
+          </div>
+
+          <div class="apdex-scale">
+            <div class="apdex-band" style="background:var(--green-bg); border-color:var(--green);">
+              <strong style="color:var(--green);">0.94 – 1.00 · Excellent</strong>
+              <span>Fast, smooth experience for almost all users.</span>
+            </div>
+            <div class="apdex-band" style="background:var(--accent-soft); border-color:var(--accent);">
+              <strong style="color:var(--accent);">0.85 – 0.93 · Good</strong>
+              <span>Responsive overall with occasional minor waits.</span>
+            </div>
+            <div class="apdex-band" style="background:var(--amber-bg); border-color:var(--amber);">
+              <strong style="color:var(--amber);">0.70 – 0.84 · Fair</strong>
+              <span>Noticeable slowdowns on key user journeys.</span>
+            </div>
+            <div class="apdex-band" style="background:var(--red-bg); border-color:var(--red);">
+              <strong style="color:var(--red);">&lt; 0.70 · Poor</strong>
+              <span>Frequent delays or errors; investigate before release.</span>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 4 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 5 -->
+      <section class="slide" data-title="Did This Release Get Faster or Slower?" data-time="1:00" data-notes="One test in isolation only tells half the story. What teams really ask before a release is: 'Are we faster or slower than last time?' Perf-Delta lets you pick up to 4 previous releases in the top bar and immediately highlights improvements in green and slowdowns in red — plus a dedicated Trends tab that tracks performance across multiple releases.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Baselines &amp; Trends</span>
+            <h2>Did This Release Get Faster or Slower?</h2>
+            <p class="subtitle">Compare today's test against up to 4 previous releases with instant color-coded deltas.</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <table class="delta-table">
+            <thead>
+              <tr>
+                <th>Key Question</th>
+                <th>Previous Release</th>
+                <th>Current Release</th>
+                <th>Instant Verdict</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Typical Wait Time (95% of users)</strong></td>
+                <td>1,420 ms</td>
+                <td><strong>1,180 ms</strong></td>
+                <td><span class="pill pill-green">▼ 16.9% Faster</span></td>
+              </tr>
+              <tr>
+                <td><strong>System Capacity (Throughput)</strong></td>
+                <td>142 req/sec</td>
+                <td><strong>158 req/sec</strong></td>
+                <td><span class="pill pill-green">▲ 11.3% Higher</span></td>
+              </tr>
+              <tr>
+                <td><strong>Error Rate</strong></td>
+                <td>0.04%</td>
+                <td><strong>0.02%</strong></td>
+                <td><span class="pill pill-green">▼ Fewer Errors</span></td>
+              </tr>
+              <tr>
+                <td><strong>Report Export Journey</strong></td>
+                <td>2,100 ms</td>
+                <td><strong>2,650 ms</strong></td>
+                <td><span class="pill pill-red">▲ 26.2% Slower · Watch</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="callout-bar">
+            <strong>Multi-Release Trends:</strong> Spot gradual slowdowns over weeks before customers ever feel them — not just sudden failures.
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 5 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 6 -->
+      <section class="slide" data-title="Click to Drill Down — No Technical Skills Needed" data-time="1:00" data-notes="If you see a slowdown, you don't need to ask an engineer to pull another chart. Just click any Application, Scenario, or Transaction row in the table and a clean side panel slides open with its live timeline, baseline comparison, and errors. You can step down from the high-level App, into a User Journey, right down to a single button click — and press Back anytime.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Interactive Exploration</span>
+            <h2>Click to Drill Down — No Technical Skills Needed</h2>
+            <p class="subtitle">Start with the big picture and click into any row to see exactly where time is spent.</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="flow">
+            <div class="flow-step">
+              <div>
+                <div class="flow-num">Level 1 · Big Picture</div>
+                <h3 style="margin-top:8px;">Application</h3>
+                <p style="margin-top:8px; font-size:13.5px; color:var(--text-muted);">See overall health for each system (e.g., Customer Portal, Mobile API).</p>
+              </div>
+              <span class="pill pill-cyan" style="align-self:flex-start;">Click any app →</span>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-step">
+              <div>
+                <div class="flow-num">Level 2 · User Flow</div>
+                <h3 style="margin-top:8px;">Scenario / Journey</h3>
+                <p style="margin-top:8px; font-size:13.5px; color:var(--text-muted);">Inspect a specific workflow like <em>Checkout</em> or <em>Monthly Reporting</em>.</p>
+              </div>
+              <span class="pill pill-cyan" style="align-self:flex-start;">Click any scenario →</span>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-step">
+              <div>
+                <div class="flow-num">Level 3 · Exact Step</div>
+                <h3 style="margin-top:8px;">Transaction</h3>
+                <p style="margin-top:8px; font-size:13.5px; color:var(--text-muted);">Pinpoint the exact step (e.g., <em>Submit Payment</em>) with its live speed chart &amp; errors.</p>
+              </div>
+              <span class="pill pill-green" style="align-self:flex-start;">← Back anytime</span>
+            </div>
+          </div>
+          <div class="callout-bar">
+            <strong>Global Include / Exclude Filters:</strong> Want to focus only on <em>Checkout</em> or hide a noisy background job? Pick it once at the top and every chart updates instantly.
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 6 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 7 -->
+      <section class="slide" data-title="Built for Effortless Sharing" data-time="1:00" data-notes="We built Perf-Delta to fit how teams actually communicate. Stakeholders don't need an account or password to view results. If you filter down to a specific issue, hit Share and send the link in Teams or Slack — your colleague opens the exact same view. Need to email a client or archive a release sign-off? Click HTML to download a single self-contained interactive report that works completely offline. And if anyone still wants a spreadsheet, click Excel on Transaction Breakdown to download a formatted .xlsx workbook with SLA highlights and baseline deltas — even from an offline HTML file. Plus you can copy any chart as PNG and pick from 7 curated Dark & Low-Glare Light themes.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Collaboration &amp; Exports</span>
+            <h2>Built for Effortless Sharing</h2>
+            <p class="subtitle">Zero login friction for viewers, plus 1-click exports for meetings, emails, Excel, and clients.</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-icon">1</div>
+              <h3>Zero Login for Stakeholders</h3>
+              <p>Open the team URL directly in Read-Only mode. You can click, filter, and explore freely with zero risk of changing settings or deleting data.</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">2</div>
+              <h3>1-Click Exact Share Links</h3>
+              <p>Click <strong>Share</strong> to copy a link that remembers your selected release, baselines, active tab, and filters — ideal for Slack, Teams, or Jira tickets.</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">3</div>
+              <h3>Offline Interactive HTML Reports</h3>
+              <p>Click <strong>HTML</strong> to download a single self-contained file (~1.3 MB) you can email to clients — with interactive filters, drilldowns, and Excel export working completely offline.</p>
+            </div>
+            <div class="card">
+              <div class="card-icon">4</div>
+              <h3>Formatted Excel (.xlsx), PNG &amp; 7 Themes</h3>
+              <p>Export Transaction Breakdown to a formatted <strong>Excel workbook</strong> (SLA highlights, baseline deltas, frozen headers &amp; auto-filters), copy charts as <strong>PNG</strong>, or pick from <strong>7 Dark &amp; Low-Glare Light themes</strong>.</p>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 7 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 8 -->
+      <section class="slide" data-title="Quietly Powerful Behind the Scenes" data-time="1:00" data-notes="Without getting too technical, here's why this is also great news for our engineering, IT, and delivery teams: it works with every major load-testing tool and includes deep Diagnostic Charts and Chart Studio for engineers, plugs straight into automated CI/CD builds, runs self-contained on Windows or Linux with zero cloud lock-in, and is hardened for corporate networks — with salted scrypt password hashing, HttpOnly secure sessions, brute-force login protection, strict security headers, read-only SQL sandboxing, and zero secrets in exports.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Under the Hood (Keep It Simple)</span>
+            <h2>Quietly Powerful Behind the Scenes</h2>
+            <p class="subtitle">Fast, tool-agnostic, automated, and security-hardened — without heavy infrastructure.</p>
+          </div>
+          <span class="time-chip">~1 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Every Major Tool + Deep Diagnostics</h3>
+              <p>Built-in support for <strong>JMeter, NeoLoad, k6, LoadRunner, Gatling, Locust</strong> &amp; custom CSVs — plus built-in <strong>Diagnostic Charts</strong> (scalability knee-points) and <strong>Chart Studio</strong> for custom executive views.</p>
+            </div>
+            <div class="card">
+              <h3>Automated CI/CD Publishing</h3>
+              <p>Connects directly to GitHub Actions, Azure DevOps, GitLab CI, or Jenkins so test results publish automatically after every build.</p>
+            </div>
+            <div class="card">
+              <h3>Runs Anywhere, Completely Self-Contained</h3>
+              <p>Runs on Windows or Linux with zero external cloud dependencies — even works in restricted or air-gapped corporate networks.</p>
+            </div>
+            <div class="card">
+              <h3>Enterprise-Ready Security &amp; Hardening</h3>
+              <p>Read-only viewing for everyone; Admin actions protected by <strong>scrypt</strong> password hashing, <strong>HttpOnly</strong> secure sessions, brute-force rate limiting, strict security headers, read-only SQL sandboxing, and zero-secret exports.</p>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Perf-Delta · Team Overview</span>
+          <span>Slide 8 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 9 -->
+      <section class="slide" data-title="Live 2-Minute Tour" data-time="2:00" data-notes="Let's switch over to the live dashboard for 2 quick minutes so you can see how fast it feels. Step 1: Read the Executive Summary and hover over Apdex. Step 2: Select a baseline and click a row to open the Slide-Over Drilldown Drawer. Step 3: Show Light/Dark theme switching, Share link, Offline HTML export, 1-click formatted Excel export on Transaction Breakdown, and the built-in Help & Glossary tab.">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Live Walkthrough</span>
+            <h2>Live 2-Minute Tour of Perf-Delta</h2>
+            <p class="subtitle">Three quick clicks to go from high-level release health to sharing a report.</p>
+          </div>
+          <span class="time-chip">~2 min</span>
+        </div>
+        <div class="slide-body">
+          <div class="demo-step">
+            <div class="demo-num">1</div>
+            <div>
+              <h3 style="font-size:17px;">Check the Verdict &amp; Hover Apdex</h3>
+              <p style="font-size:14px; color:var(--text-muted); margin-top:4px;">Open <strong>Overview</strong>, read the plain-English Executive Summary, and hover over the <strong>Apdex</strong> score to see user satisfaction explained.</p>
+            </div>
+          </div>
+          <div class="demo-step">
+            <div class="demo-num">2</div>
+            <div>
+              <h3 style="font-size:17px;">Compare a Baseline &amp; Click Any Row</h3>
+              <p style="font-size:14px; color:var(--text-muted); margin-top:4px;">Pick a previous build in the top bar, then click any <strong>Application</strong>, <strong>Scenario</strong>, or <strong>Transaction</strong> to open the live Slide-Over Drilldown Drawer.</p>
+            </div>
+          </div>
+          <div class="demo-step">
+            <div class="demo-num">3</div>
+            <div>
+              <h3 style="font-size:17px;">Share, Export (HTML / Excel) &amp; Visit Help Center</h3>
+              <p style="font-size:14px; color:var(--text-muted); margin-top:4px;">Toggle <strong>Light / Dark</strong> mode, click <strong>Share</strong>, <strong>HTML</strong>, or <strong>Excel (.xlsx)</strong> on Transaction Breakdown, and open <strong>Help &amp; Glossary</strong> for quick reminders anytime.</p>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Switch browser tab to live Perf-Delta dashboard (http://localhost:8080)</span>
+          <span>Slide 9 of 10</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 10 -->
+      <section class="slide" data-title="Getting Started & Q&A" data-time="0:30" data-notes="To wrap up: there's nothing to install on your laptop. Bookmark the team URL, explore freely in read-only mode, and check the built-in Help & Glossary tab whenever you want a quick refresher on any term. I'd love to hear your questions and any views or metrics that would make your release reviews even easier!">
+        <div class="slide-header">
+          <div>
+            <span class="eyebrow">Wrap-Up</span>
+            <h2>Getting Started &amp; Q&amp;A</h2>
+            <p class="subtitle">Ready for the team to use today — nothing to install.</p>
+          </div>
+          <span class="time-chip">~0:30 + Q&amp;A</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card card-accent">
+              <div class="card-icon">1</div>
+              <h3>Bookmark the Team Link</h3>
+              <p>Open the live dashboard directly in Chrome or Edge — no account required to explore runs or compare releases.</p>
+            </div>
+            <div class="card card-accent">
+              <div class="card-icon">2</div>
+              <h3>Use Built-In Help Anytime</h3>
+              <p>Click <strong>Help &amp; Glossary</strong> in the left menu for a 4-step reading guide, plain-English definitions, and FAQs.</p>
+            </div>
+            <div class="card card-accent">
+              <div class="card-icon">3</div>
+              <h3>Share Your Feedback</h3>
+              <p>Tell us which user journeys, release comparisons, or summary views would help your weekly sign-offs most.</p>
+            </div>
+          </div>
+          <div style="text-align:center; padding-top:12px;">
+            <span style="font-size:24px; font-weight:800; color:var(--accent);">Questions &amp; Discussion?</span>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Thank you! · Perf-Delta Team Presentation</span>
+          <span>Slide 10 of 10</span>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- Presenter Notes Drawer -->
+  <aside class="notes-panel" id="notesPanel">
+    <div class="notes-label">
+      <span>Presenter Notes (Press S to hide)</span>
+      <span id="notesTime">Suggested time: 0:30</span>
+    </div>
+    <div class="notes-text" id="notesText"></div>
+  </aside>
+
+  <!-- Slide Overview Grid -->
+  <div class="grid-modal" id="gridModal">
+    <div class="grid-modal-inner" id="gridInner"></div>
+  </div>
+
+  <script>
+    (function () {
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      const counter = document.getElementById('slideCounter');
+      const progressFill = document.getElementById('progressFill');
+      const notesText = document.getElementById('notesText');
+      const notesTime = document.getElementById('notesTime');
+      const notesBtn = document.getElementById('notesBtn');
+      const gridModal = document.getElementById('gridModal');
+      const gridInner = document.getElementById('gridInner');
+      const gridBtn = document.getElementById('gridBtn');
+      const themeBtn = document.getElementById('themeBtn');
+      const timerBtn = document.getElementById('timerBtn');
+
+      let idx = 0;
+
+      function render() {
+        slides.forEach((s, i) => s.classList.toggle('active', i === idx));
+        const cur = slides[idx];
+        counter.textContent = `Slide ${idx + 1} / ${slides.length}`;
+        progressFill.style.width = `${((idx + 1) / slides.length) * 100}%`;
+        notesText.textContent = cur.dataset.notes || '';
+        notesTime.textContent = `Suggested time: ${cur.dataset.time || '1:00'}`;
+        renderGrid();
+      }
+
+      function go(n) {
+        idx = Math.max(0, Math.min(slides.length - 1, n));
+        render();
+      }
+
+      function renderGrid() {
+        gridInner.innerHTML = '';
+        slides.forEach((s, i) => {
+          const el = document.createElement('div');
+          el.className = 'thumb' + (i === idx ? ' current' : '');
+          el.innerHTML = `
+            <div class="thumb-num">Slide ${i + 1}</div>
+            <div class="thumb-title">${s.dataset.title || ''}</div>
+            <div class="thumb-time">Time: ${s.dataset.time || '1:00'}</div>
+          `;
+          el.addEventListener('click', () => {
+            go(i);
+            toggleGrid(false);
+          });
+          gridInner.appendChild(el);
+        });
+      }
+
+      function toggleNotes() {
+        const open = document.body.classList.toggle('notes-open');
+        notesBtn.classList.toggle('active', open);
+      }
+
+      function toggleGrid(force) {
+        const open = typeof force === 'boolean' ? force : !gridModal.classList.contains('open');
+        gridModal.classList.toggle('open', open);
+        gridBtn.classList.toggle('active', open);
+      }
+
+      function toggleTheme() {
+        const html = document.documentElement;
+        const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        html.setAttribute('data-theme', next);
+        themeBtn.textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+      }
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+
+      // 10-minute countdown timer
+      let remainingSec = 600;
+      let timerId = null;
+      function updateTimerDisplay() {
+        const neg = remainingSec < 0;
+        const abs = Math.abs(remainingSec);
+        const m = String(Math.floor(abs / 60)).padStart(2, '0');
+        const s = String(abs % 60).padStart(2, '0');
+        timerBtn.textContent = (neg ? '-' : '') + `${m}:${s}`;
+        timerBtn.classList.toggle('warn', !neg && remainingSec <= 120 && remainingSec > 0);
+        timerBtn.classList.toggle('over', remainingSec <= 0);
+      }
+      function toggleTimer() {
+        if (timerId) {
+          clearInterval(timerId);
+          timerId = null;
+        } else {
+          timerId = setInterval(() => {
+            remainingSec -= 1;
+            updateTimerDisplay();
+          }, 1000);
+        }
+      }
+
+      document.getElementById('prevBtn').addEventListener('click', () => go(idx - 1));
+      document.getElementById('nextBtn').addEventListener('click', () => go(idx + 1));
+      notesBtn.addEventListener('click', toggleNotes);
+      gridBtn.addEventListener('click', () => toggleGrid());
+      themeBtn.addEventListener('click', toggleTheme);
+      document.getElementById('fsBtn').addEventListener('click', toggleFullscreen);
+      document.getElementById('printBtn').addEventListener('click', () => window.print());
+      timerBtn.addEventListener('click', toggleTimer);
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
+          e.preventDefault();
+          if (!gridModal.classList.contains('open')) go(idx + 1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          if (!gridModal.classList.contains('open')) go(idx - 1);
+        } else if (e.key === 'Escape') {
+          toggleGrid(false);
+        } else if (e.key.toLowerCase() === 's') {
+          toggleNotes();
+        } else if (e.key.toLowerCase() === 'g') {
+          toggleGrid();
+        } else if (e.key.toLowerCase() === 'f') {
+          toggleFullscreen();
+        } else if (e.key.toLowerCase() === 'l') {
+          toggleTheme();
+        } else if (e.key.toLowerCase() === 't') {
+          toggleTimer();
+        }
+      });
+
+      updateTimerDisplay();
+      render();
+    })();
+  </script>
+</body>
+</html>

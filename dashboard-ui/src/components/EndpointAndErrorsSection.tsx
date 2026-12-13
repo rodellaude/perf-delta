@@ -18,6 +18,7 @@ import {
   Columns2,
   Copy,
   Download,
+  FileSpreadsheet,
   Filter,
   GitCompare,
   Layers,
@@ -44,6 +45,7 @@ import {
   ScenarioMetric,
 } from '../types/performance';
 import { copyChartContainerAsPng } from '../utils/chartExport';
+import { exportTransactionBreakdownToExcel } from '../utils/excelExport';
 
 const COMPARE_BAR_COLORS = ['#A855F7', '#EC4899', '#14B8A6', '#94A3B8'];
 
@@ -136,6 +138,7 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
   const [sortKey, setSortKey] = useState<SortKey>('p95');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [copiedMd, setCopiedMd] = useState(false);
+  const [exportedExcel, setExportedExcel] = useState(false);
   const [showTxChart, setShowTxChart] = useState(true);
   const [barCopyState, setBarCopyState] = useState<'idle' | 'copied' | 'downloaded'>('idle');
   const txBarChartRef = useRef<HTMLDivElement>(null);
@@ -1233,13 +1236,51 @@ export const EndpointAndErrorsSection: React.FC<EndpointAndErrorsSectionProps> =
                 viewMode === 'split' ? 'xl:col-span-8' : ''
               }`}
             >
-              <div className="flex items-center justify-between border-b border-[#1F2937] px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2937] px-3.5 py-2.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
                   Transaction Breakdown
                 </h3>
-                <span className="metric-num text-[11px] text-[#9CA3AF]">
-                  Showing {filteredEndpoints.length} of {appFilteredEndpoints.length} endpoints
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="metric-num text-[11px] text-[#9CA3AF]">
+                    Showing {filteredEndpoints.length} of {appFilteredEndpoints.length} endpoints
+                  </span>
+                  <button
+                    type="button"
+                    disabled={filteredEndpoints.length === 0}
+                    onClick={() => {
+                      if (filteredEndpoints.length === 0) return;
+                      exportTransactionBreakdownToExcel({
+                        run,
+                        endpoints: filteredEndpoints,
+                        totalEndpointsCount: appFilteredEndpoints.length,
+                        baseLookups,
+                        rtEnabled,
+                        errEnabled,
+                        errorRateSlaPct,
+                      });
+                      setExportedExcel(true);
+                      window.setTimeout(() => setExportedExcel(false), 1800);
+                    }}
+                    title="Export current Transaction Breakdown (with formatting, SLA highlights & baseline deltas) to Excel (.xlsx)"
+                    className={`no-print inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                      exportedExcel
+                        ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                        : 'border-[#1F2937] bg-[#0B0F19] text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]'
+                    }`}
+                  >
+                    {exportedExcel ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#10B981]" />
+                        Exported
+                      </>
+                    ) : (
+                      <>
+                        <FileSpreadsheet className="h-3 w-3 text-[#10B981]" />
+                        Excel
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto">

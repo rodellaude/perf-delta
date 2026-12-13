@@ -31,6 +31,18 @@ import {
   mergeToolProfiles,
   sanitizeProfileId,
 } from './toolProfiles.js';
+import {
+  BUILTIN_PROVIDERS,
+  defaultHeaderForAuthType,
+  getEnvSecretForProvider,
+  getStoredSecretForProvider,
+  invokeAiCompletion,
+  normalizeAuthType,
+  normalizeFormat,
+  resolveAiProviders,
+  resolveProviderApiKey,
+  sanitizeProviderId,
+} from './aiProviders.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4805,19 +4817,18 @@ app.post('/api/diagnostic-charts/:chartId/observation/ai', requireAdmin, async (
     const sec = fs.existsSync(secPath) ? yaml.load(fs.readFileSync(secPath, 'utf8')) || {} : {};
 
     const aiConfig = resolveActiveAiConfig(cfg);
-    const useGemini = aiConfig.provider === 'gemini';
-    const effectiveUrl = aiConfig.url;
-    const aiModel = aiConfig.modelId;
-    const apiKey = useGemini
-      ? String(sec.gemini_api_key || process.env.GEMINI_API_KEY || '').trim()
-      : String(sec.amplify_token || '').trim();
+    const activeProvider = aiConfig.active;
+    const aiModel = activeProvider.modelId;
+    const apiKey = resolveProviderApiKey(activeProvider.id, sec);
+    const urlCheck = validateOutboundAiUrl(activeProvider.url);
+    if (!urlCheck.ok) {
+      return res.json({ ok: false, reason: urlCheck.reason });
+    }
 
-    if (!apiKey) {
+    if (activeProvider.authType !== 'none' && !apiKey) {
       return res.json({
         ok: false,
-        reason: useGemini
-          ? 'Active AI provider is Google Gemini, but no Gemini API key is configured in Settings.'
-          : 'Active AI provider is Planit Amplify, but no Amplify token is configured in Settings.',
+        reason: `Active AI provider is ${activeProvider.name}, but no API key/token is configured in Settings.`,
       });
     }
 
@@ -5012,42 +5023,18 @@ app.post('/api/diagnostic-charts/:chartId/observation/ai', requireAdmin, async (
       }
     }
 
-    let rawText = '';
-    if (useGemini) {
-      const endpoint = effectiveUrl.includes(':generateContent')
-        ? effectiveUrl.replace('{model}', aiModel)
-        : `${effectiveUrl.replace(/\/+$/, '')}/${aiModel}:generateContent`;
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.25 },
-        }),
-        signal: AbortSignal.timeout(35000),
-      });
-      if (!resp.ok) {
-        return res.json({ ok: false, reason: `Gemini API returned HTTP ${resp.status}.` });
-      }
-      const d = await resp.json();
-      rawText = String(d?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-    } else {
-      const resp = await fetch(effectiveUrl, {
-        method: 'POST',
-        headers: { accept: '*/*', token: apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model_id: aiModel,
-          messages: [{ role: 'user', content: prompt }],
-          parameters: { temperature: 0.25 },
-        }),
-        signal: AbortSignal.timeout(35000),
-      });
-      if (!resp.ok) {
-        return res.json({ ok: false, reason: `Amplify API returned HTTP ${resp.status}.` });
-      }
-      const d = await resp.json();
-      rawText = String(d?.assistant_resp || '').trim();
+    const aiResult = await invokeAiCompletion({
+      provider: activeProvider,
+      apiKey,
+      prompt,
+      temperature: 0.25,
+      maxOutputTokens: 1024,
+      timeoutMs: 35000,
+    });
+    if (!aiResult.ok) {
+      return res.json({ ok: false, reason: aiResult.reason });
     }
+    let rawText = aiResult.text;
 
     rawText = stripAiReasoningBlocks(rawText);
     const paragraphs = parseObservationLines(rawText);
@@ -5057,7 +5044,7 @@ app.post('/api/diagnostic-charts/:chartId/observation/ai', requireAdmin, async (
 
     const updatedAt = new Date().toISOString();
     const observation = {
-      provider: useGemini ? 'Google Gemini' : 'Planit Amplify',
+      provider: activeProvider.name,
       model: aiModel,
       paragraphs,
       updatedBy: req.adminUser || 'admin',
@@ -6173,20 +6160,19 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
     const sec = fs.existsSync(secPath) ? yaml.load(fs.readFileSync(secPath, 'utf8')) || {} : {};
 
     const aiConfig = resolveActiveAiConfig(cfg);
-    const useGemini = aiConfig.provider === 'gemini';
-    const effectiveUrl = aiConfig.url;
-    const aiModel = aiConfig.modelId;
+    const activeProvider = aiConfig.active;
+    const aiModel = activeProvider.modelId;
+    const urlCheck = validateOutboundAiUrl(activeProvider.url);
+    if (!urlCheck.ok) {
+      return res.json({ ok: false, reason: urlCheck.reason });
+    }
 
-    const apiKey = useGemini
-      ? String(sec.gemini_api_key || process.env.GEMINI_API_KEY || '').trim()
-      : String(sec.amplify_token || '').trim();
-
-    if (!apiKey) {
+    const apiKey = resolveProviderApiKey(activeProvider.id, sec);
+    if (activeProvider.authType !== 'none' && !apiKey) {
+      const envHint = activeProvider.envVar ? ` (or set ${activeProvider.envVar})` : '';
       return res.json({
         ok: false,
-        reason: useGemini
-          ? 'Active AI provider is Google Gemini, but no Gemini API key is configured. Add it in Settings → AI Executive Summary (or set GEMINI_API_KEY).'
-          : 'Active AI provider is Planit Amplify, but no Amplify API token is configured. Add it in Settings → AI Executive Summary.',
+        reason: `Active AI provider is ${activeProvider.name}, but no API key/token is configured. Add it in Settings → AI Executive Summary${envHint}.`,
       });
     }
 
@@ -6292,49 +6278,18 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
       }
     }
 
-    let rawText = '';
-    if (useGemini) {
-      const endpoint = effectiveUrl.includes(':generateContent')
-        ? effectiveUrl.replace('{model}', aiModel)
-        : `${effectiveUrl.replace(/\/+$/, '')}/${aiModel}:generateContent`;
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.3 },
-        }),
-        signal: AbortSignal.timeout(35000),
-      });
-      if (!resp.ok) {
-        return res.json({ ok: false, reason: `Gemini API returned HTTP ${resp.status}.` });
-      }
-      const data = await resp.json();
-      rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-    } else {
-      const resp = await fetch(effectiveUrl, {
-        method: 'POST',
-        headers: {
-          accept: '*/*',
-          token: apiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model_id: aiModel,
-          messages: [{ role: 'user', content: prompt }],
-          parameters: { temperature: 0.3 },
-        }),
-        signal: AbortSignal.timeout(35000),
-      });
-      if (!resp.ok) {
-        return res.json({ ok: false, reason: `Amplify API returned HTTP ${resp.status}.` });
-      }
-      const data = await resp.json();
-      rawText = String(data?.assistant_resp || '').trim();
+    const aiResult = await invokeAiCompletion({
+      provider: activeProvider,
+      apiKey,
+      prompt,
+      temperature: 0.3,
+      maxOutputTokens: 1536,
+      timeoutMs: 35000,
+    });
+    if (!aiResult.ok) {
+      return res.json({ ok: false, reason: aiResult.reason });
     }
+    let rawText = aiResult.text;
 
     if (!rawText || rawText.length < 30) {
       return res.json({ ok: false, reason: 'AI provider returned an empty response.' });
@@ -6447,7 +6402,7 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
     );
 
     const finalParagraphs = cleanedParas.length > 0 ? cleanedParas : [narrativePart];
-    const providerName = useGemini ? 'Gemini' : 'Amplify';
+    const providerName = activeProvider.name;
     const updatedAt = new Date().toISOString();
 
     if (body.scopeKey) {
@@ -6507,50 +6462,6 @@ function resolveSlaPath(cfg) {
   return path.isAbsolute(rawSla) ? rawSla : path.resolve(PROJECT_ROOT, rawSla);
 }
 
-const DEFAULT_GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-const DEFAULT_AMPLIFY_URL = 'https://amplify.planittesting.com/external/api/completion';
-const DEFAULT_AMPLIFY_MODEL = '19b89d52-23cf-463d-a5bb-c2896a0f8661';
-
-function resolveAiProviders(cfg) {
-  const legacyUrl = String(cfg?.ai_url || '').trim();
-  const legacyModel = String(cfg?.ai_model_id || '').trim();
-  const legacyIsGemini = /generativelanguage\.googleapis\.com/i.test(legacyUrl);
-
-  const explicit = String(cfg?.ai_provider || '').trim().toLowerCase();
-  const provider =
-    explicit === 'gemini' || explicit === 'amplify'
-      ? explicit
-      : legacyIsGemini
-      ? 'gemini'
-      : 'amplify';
-
-  const gCfg = cfg?.ai_providers?.gemini || {};
-  const aCfg = cfg?.ai_providers?.amplify || {};
-
-  const providers = {
-    gemini: {
-      url: String(gCfg.url || (legacyIsGemini && legacyUrl ? legacyUrl : DEFAULT_GEMINI_URL)).trim(),
-      modelId: String(
-        gCfg.model_id || (legacyIsGemini && legacyModel ? legacyModel : DEFAULT_GEMINI_MODEL)
-      ).trim(),
-    },
-    amplify: {
-      url: String(aCfg.url || (!legacyIsGemini && legacyUrl ? legacyUrl : DEFAULT_AMPLIFY_URL)).trim(),
-      modelId: String(
-        aCfg.model_id || (!legacyIsGemini && legacyModel ? legacyModel : DEFAULT_AMPLIFY_MODEL)
-      ).trim(),
-    },
-  };
-
-  return {
-    provider,
-    providers,
-    url: providers[provider].url,
-    modelId: providers[provider].modelId,
-  };
-}
-
 function resolveActiveAiConfig(cfg) {
   return resolveAiProviders(cfg);
 }
@@ -6571,8 +6482,19 @@ function buildSettingsPayload() {
   const tpsRule = rules.find((r) => r.metric === 'throughput') || {};
   const vuRule = rules.find((r) => r.metric === 'total_users') || {};
 
-  const geminiKey = String(sec.gemini_api_key || '').trim();
-  const amplifyToken = String(sec.amplify_token || '').trim();
+  const geminiKey = getStoredSecretForProvider('gemini', sec);
+  const amplifyToken = getStoredSecretForProvider('amplify', sec);
+  const enrichedProviders = {};
+  for (const [id, p] of Object.entries(aiResolved.providers)) {
+    const stored = getStoredSecretForProvider(id, sec);
+    const envVal = getEnvSecretForProvider(id);
+    enrichedProviders[id] = {
+      ...p,
+      hasKey: Boolean(stored),
+      keyMasked: maskSecret(stored),
+      hasEnvVar: Boolean(envVal),
+    };
+  }
 
   return {
     general: {
@@ -6598,7 +6520,7 @@ function buildSettingsPayload() {
       provider: aiResolved.provider,
       aiUrl: aiResolved.url,
       aiModelId: aiResolved.modelId,
-      providers: aiResolved.providers,
+      providers: enrichedProviders,
       aiPromptTemplate: String(cfg.ai_prompt_template || ''),
       hasGeminiKey: Boolean(geminiKey),
       geminiKeyMasked: maskSecret(geminiKey),
@@ -6704,19 +6626,60 @@ app.put('/api/settings', requireAdmin, (req, res) => {
     if (body.ai) {
       const a = body.ai;
       const prev = resolveAiProviders(cfg);
-      const chosenProvider = a.provider === 'amplify' ? 'amplify' : a.provider === 'gemini' ? 'gemini' : prev.provider;
-      const nextGemini = {
-        url: String(a.providers?.gemini?.url ?? (chosenProvider === 'gemini' ? a.aiUrl : prev.providers.gemini.url) ?? DEFAULT_GEMINI_URL).trim() || DEFAULT_GEMINI_URL,
-        model_id: String(a.providers?.gemini?.modelId ?? (chosenProvider === 'gemini' ? a.aiModelId : prev.providers.gemini.modelId) ?? DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL,
-      };
-      const nextAmplify = {
-        url: String(a.providers?.amplify?.url ?? (chosenProvider === 'amplify' ? a.aiUrl : prev.providers.amplify.url) ?? DEFAULT_AMPLIFY_URL).trim() || DEFAULT_AMPLIFY_URL,
-        model_id: String(a.providers?.amplify?.modelId ?? (chosenProvider === 'amplify' ? a.aiModelId : prev.providers.amplify.modelId) ?? DEFAULT_AMPLIFY_MODEL).trim() || DEFAULT_AMPLIFY_MODEL,
-      };
+      const nextProvidersYaml = {};
+      const incomingMap = a.providers && typeof a.providers === 'object' ? a.providers : null;
+
+      // 1. Always preserve built-in presets with any updated URL/model/auth
+      for (const [id, preset] of Object.entries(BUILTIN_PROVIDERS)) {
+        const inc = incomingMap?.[id] || {};
+        const prevEntry = prev.providers[id] || preset;
+        const chosenMatches = sanitizeProviderId(a.provider) === id;
+        const url = String(inc.url ?? (chosenMatches && a.aiUrl ? a.aiUrl : prevEntry.url) ?? preset.url).trim() || preset.url;
+        const modelId = String(inc.modelId ?? inc.model_id ?? (chosenMatches && a.aiModelId ? a.aiModelId : prevEntry.modelId) ?? preset.modelId).trim() || preset.modelId;
+        const authType = normalizeAuthType(inc.authType || inc.auth_type || prevEntry.authType, preset.format);
+        const authHeader = defaultHeaderForAuthType(authType, inc.authHeader || inc.auth_header || prevEntry.authHeader);
+        nextProvidersYaml[id] = {
+          name: String(inc.name || prevEntry.name || preset.name).trim() || preset.name,
+          format: preset.format,
+          url,
+          model_id: modelId,
+          auth_type: authType,
+          auth_header: authHeader,
+        };
+      }
+
+      // 2. Persist custom providers (if incomingMap was sent, it is the source of truth so deletions stick)
+      const customSource = incomingMap || prev.providers;
+      for (const [rawKey, inc] of Object.entries(customSource)) {
+        const id = sanitizeProviderId(rawKey);
+        if (!id || BUILTIN_PROVIDERS[id] || !inc || typeof inc !== 'object') continue;
+        const format = normalizeFormat(inc.format);
+        const authType = normalizeAuthType(inc.authType || inc.auth_type, format);
+        const authHeader = defaultHeaderForAuthType(authType, inc.authHeader || inc.auth_header);
+        const url = String(inc.url || '').trim();
+        const modelId = String(inc.modelId || inc.model_id || '').trim();
+        if (!url) continue;
+        nextProvidersYaml[id] = {
+          name: String(inc.name || id).trim() || id,
+          format,
+          url,
+          model_id: modelId,
+          auth_type: authType,
+          auth_header: authHeader,
+        };
+      }
+
+      const requestedProvider = sanitizeProviderId(a.provider);
+      const chosenProvider = nextProvidersYaml[requestedProvider]
+        ? requestedProvider
+        : nextProvidersYaml[prev.provider]
+        ? prev.provider
+        : 'gemini';
+
       cfg.ai_provider = chosenProvider;
-      cfg.ai_providers = { gemini: nextGemini, amplify: nextAmplify };
-      cfg.ai_url = chosenProvider === 'gemini' ? nextGemini.url : nextAmplify.url;
-      cfg.ai_model_id = chosenProvider === 'gemini' ? nextGemini.model_id : nextAmplify.model_id;
+      cfg.ai_providers = nextProvidersYaml;
+      cfg.ai_url = nextProvidersYaml[chosenProvider].url;
+      cfg.ai_model_id = nextProvidersYaml[chosenProvider].model_id;
       if (a.aiPromptTemplate !== undefined && String(a.aiPromptTemplate).trim()) {
         cfg.ai_prompt_template = String(a.aiPromptTemplate);
       }
@@ -6849,21 +6812,64 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       const secPath = path.join(PROJECT_ROOT, 'secrets.yaml');
       const sec = fs.existsSync(secPath) ? yaml.load(fs.readFileSync(secPath, 'utf8')) || {} : {};
       let secDirty = false;
+      sec.ai_provider_keys =
+        sec.ai_provider_keys && typeof sec.ai_provider_keys === 'object' ? sec.ai_provider_keys : {};
 
       if (body.secrets.clearGeminiKey) {
         delete sec.gemini_api_key;
+        delete sec.ai_provider_keys.gemini;
         secDirty = true;
       } else if (typeof body.secrets.geminiApiKey === 'string' && body.secrets.geminiApiKey.trim()) {
-        sec.gemini_api_key = body.secrets.geminiApiKey.trim();
+        const val = body.secrets.geminiApiKey.trim();
+        sec.gemini_api_key = val;
+        sec.ai_provider_keys.gemini = val;
         secDirty = true;
       }
 
       if (body.secrets.clearAmplifyToken) {
         delete sec.amplify_token;
+        delete sec.ai_provider_keys.amplify;
         secDirty = true;
       } else if (typeof body.secrets.amplifyToken === 'string' && body.secrets.amplifyToken.trim()) {
-        sec.amplify_token = body.secrets.amplifyToken.trim();
+        const val = body.secrets.amplifyToken.trim();
+        sec.amplify_token = val;
+        sec.ai_provider_keys.amplify = val;
         secDirty = true;
+      }
+
+      if (body.secrets.providerKeys && typeof body.secrets.providerKeys === 'object') {
+        for (const [rawId, rawVal] of Object.entries(body.secrets.providerKeys)) {
+          const id = sanitizeProviderId(rawId);
+          if (!id || typeof rawVal !== 'string' || !rawVal.trim()) continue;
+          const val = rawVal.trim();
+          sec.ai_provider_keys[id] = val;
+          if (id === 'gemini') sec.gemini_api_key = val;
+          if (id === 'amplify') sec.amplify_token = val;
+          secDirty = true;
+        }
+      }
+
+      if (Array.isArray(body.secrets.clearProviderKeys)) {
+        for (const rawId of body.secrets.clearProviderKeys) {
+          const id = sanitizeProviderId(rawId);
+          if (!id) continue;
+          if (sec.ai_provider_keys[id] !== undefined) {
+            delete sec.ai_provider_keys[id];
+            secDirty = true;
+          }
+          if (id === 'gemini' && sec.gemini_api_key !== undefined) {
+            delete sec.gemini_api_key;
+            secDirty = true;
+          }
+          if (id === 'amplify' && sec.amplify_token !== undefined) {
+            delete sec.amplify_token;
+            secDirty = true;
+          }
+        }
+      }
+
+      if (Object.keys(sec.ai_provider_keys).length === 0) {
+        delete sec.ai_provider_keys;
       }
 
       if (secDirty) {
@@ -6915,112 +6921,99 @@ app.post('/api/settings/test-ai', requireAdmin, async (req, res) => {
     const sec = fs.existsSync(secPath) ? yaml.load(fs.readFileSync(secPath, 'utf8')) || {} : {};
 
     const resolved = resolveAiProviders(cfg);
-    const chosenProvider =
-      body.provider === 'gemini' || body.provider === 'amplify'
-        ? body.provider
-        : resolved.provider;
-    const useGemini = chosenProvider === 'gemini';
-    const savedUrl = String(resolved.providers[chosenProvider].url || '').trim();
-    const aiUrl = String(body.aiUrl || savedUrl).trim();
-    const aiModel = String(body.aiModelId || resolved.providers[chosenProvider].modelId).trim();
+    const requestedId = sanitizeProviderId(body.provider);
+    const savedProvider = requestedId && resolved.providers[requestedId]
+      ? resolved.providers[requestedId]
+      : resolved.active;
+
+    const format = normalizeFormat(body.format || savedProvider.format);
+    const authType = normalizeAuthType(body.authType || savedProvider.authType, format);
+    const authHeader = defaultHeaderForAuthType(authType, body.authHeader || savedProvider.authHeader);
+    const savedUrl = requestedId && resolved.providers[requestedId]
+      ? String(resolved.providers[requestedId].url || '').trim()
+      : '';
+    const aiUrl = String(body.aiUrl || savedProvider.url || '').trim();
+    const aiModel = String(body.aiModelId || savedProvider.modelId || '').trim();
+    const providerLabel = String(body.name || savedProvider.name || requestedId || 'AI').trim();
 
     const urlCheck = validateOutboundAiUrl(aiUrl);
     if (!urlCheck.ok) {
       return res.status(400).json({
         ok: false,
-        provider: useGemini ? 'Gemini' : 'Amplify',
+        provider: providerLabel,
         model: aiModel,
         latencyMs: Date.now() - started,
         message: urlCheck.reason,
       });
     }
 
+    const explicitKey = String(
+      body.apiKey ||
+        (requestedId === 'gemini' ? body.geminiApiKey : '') ||
+        (requestedId === 'amplify' ? body.amplifyToken : '') ||
+        ''
+    ).trim();
+
     const isCustomUnsavedUrl = Boolean(body.aiUrl && aiUrl !== savedUrl);
-    const explicitKey = useGemini
-      ? String(body.geminiApiKey || '').trim()
-      : String(body.amplifyToken || '').trim();
-    if (isCustomUnsavedUrl && !explicitKey) {
+    if (authType !== 'none' && isCustomUnsavedUrl && !explicitKey) {
       return res.status(400).json({
         ok: false,
-        provider: useGemini ? 'Gemini' : 'Amplify',
+        provider: providerLabel,
         model: aiModel,
         latencyMs: Date.now() - started,
-        message: 'For security, enter the API key/token explicitly when testing a custom unsaved AI URL.',
+        message: 'For security, enter the API key/token explicitly when testing a custom or unsaved AI URL.',
       });
     }
 
-    const apiKey = useGemini
-      ? String(explicitKey || sec.gemini_api_key || process.env.GEMINI_API_KEY || '').trim()
-      : String(explicitKey || sec.amplify_token || '').trim();
+    const apiKey = authType === 'none'
+      ? ''
+      : resolveProviderApiKey(requestedId || savedProvider.id, sec, explicitKey);
 
-    if (!apiKey) {
+    if (authType !== 'none' && !apiKey) {
       return res.json({
         ok: false,
-        provider: useGemini ? 'Gemini' : 'Amplify',
+        provider: providerLabel,
         model: aiModel,
         latencyMs: Date.now() - started,
-        message: useGemini
-          ? 'No Gemini API key entered or saved in secrets.yaml.'
-          : 'No Amplify API token entered or saved in secrets.yaml.',
+        message: `No API key/token entered or saved in secrets.yaml for ${providerLabel}.`,
       });
     }
 
-    if (useGemini) {
-      const endpoint = aiUrl.includes(':generateContent')
-        ? aiUrl.replace('{model}', aiModel)
-        : `${aiUrl.replace(/\/+$/, '')}/${aiModel}:generateContent`;
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: 'Reply with exactly: OK' }] }],
-          generationConfig: { temperature: 0, maxOutputTokens: 16 },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!resp.ok) {
-        return res.json({
-          ok: false,
-          provider: 'Gemini',
-          model: aiModel,
-          latencyMs: Date.now() - started,
-          message: `Gemini returned HTTP ${resp.status}. Check your API key and model ID.`,
-        });
-      }
-      return res.json({
-        ok: true,
-        provider: 'Gemini',
-        model: aiModel,
-        latencyMs: Date.now() - started,
-        message: `Connected to Gemini (${aiModel}) successfully.`,
-      });
-    }
+    const testProvider = {
+      id: requestedId || savedProvider.id,
+      name: providerLabel,
+      format,
+      url: aiUrl,
+      modelId: aiModel,
+      authType,
+      authHeader,
+    };
 
-    const resp = await fetch(aiUrl, {
-      method: 'POST',
-      headers: { accept: '*/*', token: apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model_id: aiModel,
-        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
-        parameters: { temperature: 0 },
-      }),
-      signal: AbortSignal.timeout(15000),
+    const result = await invokeAiCompletion({
+      provider: testProvider,
+      apiKey,
+      prompt: 'Reply with exactly: OK',
+      temperature: 0,
+      maxOutputTokens: 16,
+      timeoutMs: 15000,
     });
-    if (!resp.ok) {
+
+    if (!result.ok) {
       return res.json({
         ok: false,
-        provider: 'Amplify',
+        provider: providerLabel,
         model: aiModel,
         latencyMs: Date.now() - started,
-        message: `Amplify returned HTTP ${resp.status}. Check your token and model ID.`,
+        message: result.reason,
       });
     }
+
     return res.json({
       ok: true,
-      provider: 'Amplify',
+      provider: providerLabel,
       model: aiModel,
       latencyMs: Date.now() - started,
-      message: `Connected to Amplify (${aiModel}) successfully.`,
+      message: `Connected to ${providerLabel} (${aiModel}) successfully.`,
     });
   } catch (err) {
     return res.json({
