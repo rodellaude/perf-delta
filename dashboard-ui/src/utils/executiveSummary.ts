@@ -7,6 +7,19 @@
  */
 import { ApdexSummary, PerformanceTestRun } from '../types/performance';
 
+export interface LoadPhaseBreakdown {
+  hasBreakdown: boolean;
+  totalMinutes: number;
+  rampUpMinutes: number;
+  sustainedMinutes: number;
+  rampDownMinutes: number;
+  peakVUs: number;
+  /** Human-readable duration phrase for AI prompts & tooltips */
+  durationDesc: string;
+  /** Compact sub-label for the Duration stat tile (e.g. "29m ramp · 61m peak") */
+  compactLabel: string | null;
+}
+
 export interface ExecutiveSummaryResult {
   overallStatus: 'PASS' | 'FAIL' | 'INFO';
   paragraph1: string;
@@ -14,8 +27,139 @@ export interface ExecutiveSummaryResult {
   paragraphs: string[];
   nextSteps: string[];
   apdex: ApdexSummary;
+  loadPhases: LoadPhaseBreakdown;
   breachedEndpointsCount: number;
   slowestEndpoint: { name: string; p95: number; sla: number } | null;
+}
+
+export function computeLoadPhases(run: PerformanceTestRun): LoadPhaseBreakdown {
+  const totalMin = Number.isFinite(run.durationMinutes) && run.durationMinutes > 0 ? run.durationMinutes : 0;
+  const peakVUs = Math.max(0, Math.round(run.summary.peakVUs || 0));
+  const ts = run.timeSeries || [];
+
+  const fmtMin = (m: number): string =>
+    totalMin >= 10 ? String(Math.round(m)) : String(Number(m.toFixed(1)));
+
+  if (ts.length < 3 || peakVUs <= 0 || totalMin <= 0) {
+    return {
+      hasBreakdown: false,
+      totalMinutes: totalMin,
+      rampUpMinutes: 0,
+      sustainedMinutes: totalMin,
+      rampDownMinutes: 0,
+      peakVUs,
+      durationDesc: `${totalMin} minutes`,
+      compactLabel: null,
+    };
+  }
+
+  const vus = ts.map((p) => Number(p.vus) || 0);
+  const maxVu = Math.max(...vus, 0);
+  if (maxVu <= 0) {
+    return {
+      hasBreakdown: false,
+      totalMinutes: totalMin,
+      rampUpMinutes: 0,
+      sustainedMinutes: totalMin,
+      rampDownMinutes: 0,
+      peakVUs,
+      durationDesc: `${totalMin} minutes`,
+      compactLabel: null,
+    };
+  }
+
+  // Use 98% peak to mark the end of ramp-up (falls back to 95% if peak is a single spike),
+  // and 95% peak for the end of steady-state so minor 1–4% VU jitter doesn't trigger false ramp-down.
+  const highCount = vus.filter((v) => v >= maxVu * 0.98).length;
+  const rampThreshold = highCount >= 2 ? maxVu * 0.98 : maxVu * 0.95;
+  const steadyFloor = maxVu * 0.95;
+
+  const firstSteadyIdx = Math.max(
+    0,
+    vus.findIndex((v) => v >= rampThreshold)
+  );
+  let lastSteadyIdx = vus.length - 1;
+  for (let i = vus.length - 1; i >= firstSteadyIdx; i--) {
+    if (vus[i] >= steadyFloor) {
+      lastSteadyIdx = i;
+      break;
+    }
+  }
+
+  const tStart = ts[0]?.epochMs;
+  const tFirst = ts[firstSteadyIdx]?.epochMs;
+  const tLast = ts[lastSteadyIdx]?.epochMs;
+  const tEnd = ts[ts.length - 1]?.epochMs;
+  const useEpoch =
+    Number.isFinite(tStart) &&
+    Number.isFinite(tFirst) &&
+    Number.isFinite(tLast) &&
+    Number.isFinite(tEnd) &&
+    tEnd > tStart;
+
+  const span = useEpoch ? tEnd - tStart : Math.max(ts.length - 1, 1);
+  const rawRampUp = ((useEpoch ? tFirst - tStart : firstSteadyIdx) / span) * totalMin;
+  const rawRampDown = ((useEpoch ? tEnd - tLast : ts.length - 1 - lastSteadyIdx) / span) * totalMin;
+
+  let rampUpMinutes: number;
+  let rampDownMinutes: number;
+  let sustainedMinutes: number;
+
+  if (totalMin >= 10) {
+    const totalRounded = Math.round(totalMin);
+    rampUpMinutes = Math.max(0, Math.round(rawRampUp));
+    rampDownMinutes = Math.max(0, Math.round(rawRampDown));
+    sustainedMinutes = Math.max(0, totalRounded - rampUpMinutes - rampDownMinutes);
+  } else {
+    const totalRounded = Number(totalMin.toFixed(1));
+    rampUpMinutes = Math.max(0, Number(rawRampUp.toFixed(1)));
+    rampDownMinutes = Math.max(0, Number(rawRampDown.toFixed(1)));
+    sustainedMinutes = Math.max(0, Number((totalRounded - rampUpMinutes - rampDownMinutes).toFixed(1)));
+  }
+
+  const minPhase = totalMin >= 10 ? 1 : 0.2;
+  const hasRampUp = rampUpMinutes >= minPhase;
+  const hasSustained = sustainedMinutes >= minPhase;
+  const hasRampDown = rampDownMinutes >= minPhase;
+
+  if (hasRampUp && hasSustained) {
+    const downDesc = hasRampDown ? `, ${fmtMin(rampDownMinutes)} min ramp-down` : '';
+    const downCompact = hasRampDown ? ` · ${fmtMin(rampDownMinutes)}m down` : '';
+    return {
+      hasBreakdown: true,
+      totalMinutes: totalMin,
+      rampUpMinutes,
+      sustainedMinutes,
+      rampDownMinutes: hasRampDown ? rampDownMinutes : 0,
+      peakVUs,
+      durationDesc: `${fmtMin(totalMin)} minutes (${fmtMin(rampUpMinutes)} min ramp-up to ${peakVUs.toLocaleString()} peak VUs, ${fmtMin(sustainedMinutes)} min sustained${downDesc})`,
+      compactLabel: `${fmtMin(rampUpMinutes)}m ramp · ${fmtMin(sustainedMinutes)}m peak${downCompact}`,
+    };
+  }
+
+  if (hasRampUp && !hasSustained) {
+    return {
+      hasBreakdown: true,
+      totalMinutes: totalMin,
+      rampUpMinutes: totalMin,
+      sustainedMinutes: 0,
+      rampDownMinutes: 0,
+      peakVUs,
+      durationDesc: `${fmtMin(totalMin)} minutes (continuous ramp-up to ${peakVUs.toLocaleString()} peak VUs)`,
+      compactLabel: `ramp to ${peakVUs.toLocaleString()} VUs`,
+    };
+  }
+
+  return {
+    hasBreakdown: false,
+    totalMinutes: totalMin,
+    rampUpMinutes: 0,
+    sustainedMinutes: totalMin,
+    rampDownMinutes: 0,
+    peakVUs,
+    durationDesc: `${fmtMin(totalMin)} minutes (sustained ${peakVUs.toLocaleString()} VUs)`,
+    compactLabel: null,
+  };
 }
 
 export function computeFallbackApdex(run: PerformanceTestRun): ApdexSummary {
@@ -212,10 +356,27 @@ export function synthesizeExecutiveSummary(
       ? `The **${testTitle}** run on **${runDate}** completed with a few latency or error watch items (**${overallStatus}**, **Apdex ${apdex.score.toFixed(2)} — ${apdex.rating}**).`
       : `The **${testTitle}** run on **${runDate}** held up cleanly (**${overallStatus}**, **Apdex ${apdex.score.toFixed(2)} — ${apdex.rating}**).`;
 
-  const workloadLead =
-    run.summary.peakVUs > 0
-      ? `Across **${run.summary.peakVUs.toLocaleString()} VUs** for **${run.durationMinutes} minutes**${scopeSuffix}`
-      : `Over **${run.durationMinutes} minutes**${scopeSuffix}`;
+  const loadPhases = computeLoadPhases(run);
+  const fmtPhaseMin = (m: number) =>
+    loadPhases.totalMinutes >= 10 ? String(Math.round(m)) : String(Number(m.toFixed(1)));
+  const minPhase = loadPhases.totalMinutes >= 10 ? 1 : 0.2;
+
+  const workloadLead = (() => {
+    if (run.summary.peakVUs <= 0) {
+      return `Over **${run.durationMinutes} minutes**${scopeSuffix}`;
+    }
+    if (loadPhases.hasBreakdown && loadPhases.sustainedMinutes >= minPhase) {
+      const rampDownPart =
+        loadPhases.rampDownMinutes >= minPhase
+          ? `, **${fmtPhaseMin(loadPhases.rampDownMinutes)} min ramp-down**`
+          : '';
+      return `Over **${fmtPhaseMin(loadPhases.totalMinutes)} minutes** (**${fmtPhaseMin(loadPhases.rampUpMinutes)} min ramp-up** to **${run.summary.peakVUs.toLocaleString()} peak VUs**, **${fmtPhaseMin(loadPhases.sustainedMinutes)} min sustained**${rampDownPart})${scopeSuffix}`;
+    }
+    if (loadPhases.hasBreakdown) {
+      return `Ramping up to **${run.summary.peakVUs.toLocaleString()} peak VUs** over **${fmtPhaseMin(loadPhases.totalMinutes)} minutes**${scopeSuffix}`;
+    }
+    return `Sustaining **${run.summary.peakVUs.toLocaleString()} VUs** for **${run.durationMinutes} minutes**${scopeSuffix}`;
+  })();
   const paragraph1 = `${blufLead} ${workloadLead}, the system handled **${run.summary.totalRequests.toLocaleString()} requests** at **${run.summary.avgThroughputRps.toFixed(2)} TPS** with **${run.summary.errorRatePct.toFixed(2)}% errors**, and ${p95CompPhrase}.`;
 
   // Build AI-parity nested bullet sections
@@ -463,6 +624,7 @@ export function synthesizeExecutiveSummary(
     paragraphs,
     nextSteps,
     apdex,
+    loadPhases,
     breachedEndpointsCount: breachedEpsSet.size,
     slowestEndpoint: worst ? { name: worst.endpoint, p95: worst.p95, sla: worst.slaP95Ms } : null,
   };

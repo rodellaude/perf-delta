@@ -374,7 +374,10 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
           env: run.environment,
           testType: run.name.replace(/^\[Vault\]\s*/i, '').replace(/\s*#\S+$/, ''),
           runDate,
-          durationDesc: `${run.durationMinutes} minutes`,
+          durationDesc: summary.loadPhases.durationDesc,
+          rampUp: summary.loadPhases.rampUpMinutes > 0 ? `${summary.loadPhases.rampUpMinutes} min` : '',
+          steadyState: summary.loadPhases.sustainedMinutes > 0 ? `${summary.loadPhases.sustainedMinutes} min` : '',
+          rampDown: summary.loadPhases.rampDownMinutes > 0 ? `${summary.loadPhases.rampDownMinutes} min` : '',
           scopeLabel: selectedApp,
           durationMinutes: run.durationMinutes,
           peakVUs: run.summary.peakVUs,
@@ -1044,11 +1047,19 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
                         {run.summary.totalRequests.toLocaleString()}
                       </div>
                     </div>
-                    <div className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2 py-1.5">
+                    <div
+                      className="rounded border border-[#1F2937]/80 bg-[#111827]/70 px-2 py-1.5"
+                      title={summary.loadPhases.durationDesc}
+                    >
                       <div className="text-[9.5px] uppercase text-[#9CA3AF]">Duration</div>
                       <div className="metric-num font-semibold text-[#F9FAFB]">
                         {run.durationMinutes} min
                       </div>
+                      {summary.loadPhases.compactLabel && (
+                        <div className="metric-num mt-0.5 text-[9.5px] text-[#9CA3AF]">
+                          {summary.loadPhases.compactLabel}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

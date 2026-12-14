@@ -58,8 +58,136 @@ Perf-Delta originally used an R + RMarkdown/Pandoc pipeline (`.engine/engine.R`)
 
 ---
 
-## Prerequisites
-- **Node.js 20+ LTS** (includes `npm`) — [nodejs.org](https://nodejs.org/)
+## Prerequisites & Detailed Installation
+
+Perf-Delta has **only one required runtime: Node.js 20+ LTS** (which bundles `npm`). DuckDB (`@duckdb/node-api`) ships prebuilt native binaries for Windows x64, Linux x64/arm64, and macOS (Intel & Apple Silicon) — no C++ compiler, Python, R, or external database server is required.
+
+### System Requirements
+| Requirement | Minimum / Supported |
+|---|---|
+| **Runtime** | **Node.js 20+ LTS** (20.x or 22.x LTS recommended) + `npm` 10+ |
+| **Operating System** | Windows 10/11 / Server 2019+ (x64), Linux (x64 / arm64, glibc 2.28+ such as Ubuntu 20.04+, Debian 11+, RHEL 8/9), macOS 12+ (Intel or Apple Silicon) |
+| **Memory & Disk** | 2 GB RAM minimum (4 GB+ recommended for multi-million-row CSVs); ~500 MB free disk for `node_modules` + space for `Data/Performance_Vault.db` |
+| **Browser (Viewers)** | Any modern Chromium/Edge, Firefox, or Safari browser (zero installs for read-only stakeholders) |
+| **Network Port** | TCP `8080` (configurable via `-Port` / `--port` or `DASHBOARD_API_PORT`) |
+
+---
+
+### Step 1: Install Node.js 20+ LTS
+
+#### Windows
+- **Option A — Official Installer (Recommended):**
+  1. Download the **Node.js 22 LTS (`.msi`, 64-bit)** installer from [nodejs.org](https://nodejs.org/).
+  2. Run the installer with default options (keep **"Add to PATH"** checked; you do *not* need the optional Chocolatey/native build tools checkbox).
+  3. Close and reopen PowerShell.
+- **Option B — Windows Package Manager (`winget`):**
+  ```powershell
+  winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
+  ```
+- **PowerShell Script Execution Policy (Windows only):**
+  If Windows blocks `.\launch-dashboard.ps1` or `.\register.ps1` with *"running scripts is disabled on this system"*, allow local scripts for your user once:
+  ```powershell
+  Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+  ```
+
+#### Linux (Ubuntu / Debian)
+```bash
+# Install Node.js 22 LTS via NodeSource
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs
+```
+
+#### Linux (RHEL / Rocky / AlmaLinux / Fedora)
+```bash
+# Install Node.js 22 LTS via NodeSource
+curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
+sudo dnf install -y nodejs
+```
+
+#### macOS
+```bash
+# Using Homebrew (or download the macOS .pkg from https://nodejs.org/)
+brew install node@22
+```
+
+#### Verify Node.js & npm
+Open a **new** terminal and confirm both versions print cleanly (`node` should be `v20.x` or `v22.x`):
+```bash
+node -v
+npm -v
+```
+
+---
+
+### Step 2: Get the Perf-Delta Source Code (Git or ZIP)
+If you plan to pull updates via Git, install Git first (optional if you already extracted a release ZIP):
+- **Windows:** `winget install Git.Git` (or [git-scm.com](https://git-scm.com/))
+- **Ubuntu / Debian:** `sudo apt-get install -y git`
+- **RHEL / Rocky / Fedora:** `sudo dnf install -y git`
+- **macOS:** `xcode-select --install`
+
+Then clone or navigate to the project folder:
+```bash
+git clone <your-repo-url> perf-delta
+cd perf-delta
+```
+
+---
+
+### Step 3: Install Dependencies & Build
+`launch-dashboard.ps1` (Windows) and `launch-dashboard.sh` (Linux/macOS) automatically install `node_modules` and build the production UI on first run. If you prefer to install and build manually (e.g., for headless Linux servers or CI):
+
+```bash
+# 1. Install backend API & DuckDB native driver
+cd dashboard-api
+npm install
+
+# 2. Install frontend dependencies & build live UI + single-file offline HTML template
+cd ../dashboard-ui
+npm install
+npm run build
+```
+
+> **Behind a Corporate Proxy or Custom Root CA?**
+> Configure `npm` before running `npm install`:
+> ```bash
+> npm config set proxy http://<proxy-host>:<port>
+> npm config set https-proxy http://<proxy-host>:<port>
+> # If your organization uses a custom TLS inspection CA certificate:
+> export NODE_EXTRA_CA_CERTS="/path/to/corporate-root-ca.pem"   # Linux/macOS
+> # $env:NODE_EXTRA_CA_CERTS = "C:\certs\corporate-root-ca.pem" # Windows PowerShell
+> ```
+
+---
+
+### Step 4: Air-Gapped / Offline Machine Installation (Optional)
+For target machines with **no internet access**:
+1. On an internet-connected Windows x64 machine, run:
+   ```powershell
+   .\package-offline.ps1
+   ```
+   This bundles the app, pre-installed `dashboard-api/node_modules` (including DuckDB), and the prebuilt `dashboard-ui/dist` (excluding `secrets.yaml` and `Data/`) into a single ZIP archive.
+2. Copy the ZIP + the Node.js 20+/22 LTS `.msi` installer to the offline machine.
+3. Install Node.js, extract the ZIP, and run `.\launch-dashboard.ps1` — no `npm install` or internet connection is needed.
+
+---
+
+### Step 5: Allow LAN Access Through the Firewall (Optional)
+Perf-Delta binds to `0.0.0.0:8080` so teammates can view reports at `http://<your-IP>:8080`. If teammates cannot reach your machine, allow inbound TCP port `8080`:
+
+- **Windows PowerShell (Run as Administrator):**
+  ```powershell
+  New-NetFirewallRule -DisplayName "Perf-Delta Dashboard (TCP 8080)" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
+  ```
+- **Linux (`ufw` — Ubuntu/Debian):**
+  ```bash
+  sudo ufw allow 8080/tcp
+  ```
+- **Linux (`firewalld` — RHEL/Rocky/Fedora):**
+  ```bash
+  sudo firewall-cmd --permanent --add-port=8080/tcp
+  sudo firewall-cmd --reload
+  ```
 
 ---
 

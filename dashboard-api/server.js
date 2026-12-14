@@ -41,6 +41,7 @@ import {
   normalizeFormat,
   resolveAiProviders,
   resolveProviderApiKey,
+  sanitizeAiSummaryText,
   sanitizeProviderId,
 } from './aiProviders.js';
 
@@ -355,11 +356,13 @@ async function fetchRunsFromAggTables(conn, dbPath, excludedLabels, sla, timezon
     const tsRows = tsByRun.get(rid) || [];
     const tsVus = tsRows.map((t) => toNum(t.active_vus, 1));
     const maxTsVu = Math.max(...tsVus, 1);
-    const steadyThreshold = maxTsVu * 0.88;
-    const firstSteadyIdx = tsVus.findIndex((v) => v >= steadyThreshold);
+    const highTsCount = tsVus.filter((v) => v >= maxTsVu * 0.98).length;
+    const rampThreshold = highTsCount >= 2 ? maxTsVu * 0.98 : maxTsVu * 0.95;
+    const steadyFloor = maxTsVu * 0.95;
+    const firstSteadyIdx = tsVus.findIndex((v) => v >= rampThreshold);
     let lastSteadyIdx = tsVus.length - 1;
     for (let i = tsVus.length - 1; i >= 0; i--) {
-      if (tsVus[i] >= steadyThreshold) {
+      if (tsVus[i] >= steadyFloor) {
         lastSteadyIdx = i;
         break;
       }
@@ -878,11 +881,13 @@ async function fetchRunsFromDuckDB() {
         // Real telemetry-based workload phase detection
         const tsVus = tsRows.map((t) => toNum(t.active_vus, 1));
         const maxTsVu = Math.max(...tsVus, 1);
-        const steadyThreshold = maxTsVu * 0.88;
-        const firstSteadyIdx = tsVus.findIndex((v) => v >= steadyThreshold);
+        const highTsCount = tsVus.filter((v) => v >= maxTsVu * 0.98).length;
+        const rampThreshold = highTsCount >= 2 ? maxTsVu * 0.98 : maxTsVu * 0.95;
+        const steadyFloor = maxTsVu * 0.95;
+        const firstSteadyIdx = tsVus.findIndex((v) => v >= rampThreshold);
         let lastSteadyIdx = tsVus.length - 1;
         for (let i = tsVus.length - 1; i >= 0; i--) {
-          if (tsVus[i] >= steadyThreshold) {
+          if (tsVus[i] >= steadyFloor) {
             lastSteadyIdx = i;
             break;
           }
@@ -1829,9 +1834,26 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
       ORDER BY 1 ASC
     `);
 
-    const timeSeries = tsRows.map((t) => {
+    const scopedVus = tsRows.map((t) => toNum(t.active_vus, 1));
+    const maxScopedVu = Math.max(...scopedVus, 1);
+    const highScopedCount = scopedVus.filter((v) => v >= maxScopedVu * 0.98).length;
+    const scopedRampThreshold = highScopedCount >= 2 ? maxScopedVu * 0.98 : maxScopedVu * 0.95;
+    const scopedSteadyFloor = maxScopedVu * 0.95;
+    const firstScopedSteadyIdx = scopedVus.findIndex((v) => v >= scopedRampThreshold);
+    let lastScopedSteadyIdx = scopedVus.length - 1;
+    for (let i = scopedVus.length - 1; i >= 0; i--) {
+      if (scopedVus[i] >= scopedSteadyFloor) {
+        lastScopedSteadyIdx = i;
+        break;
+      }
+    }
+
+    const timeSeries = tsRows.map((t, idx) => {
       const iso = toIso(t.bucket_ts, timezone);
       const samples = toNum(t.samples, 1);
+      let phase = 'steady';
+      if (firstScopedSteadyIdx > 0 && idx < firstScopedSteadyIdx) phase = 'ramp-up';
+      else if (lastScopedSteadyIdx < tsRows.length - 1 && idx > lastScopedSteadyIdx) phase = 'ramp-down';
       return {
         timestamp: formatHms(iso),
         isoTimestamp: iso,
@@ -1844,7 +1866,7 @@ app.get('/api/runs/:runId/timeseries', async (req, res) => {
         p99: toNum(t.p99_ms),
         errorCount: toNum(t.errors, 0),
         errorRate: Number(((toNum(t.errors) / Math.max(samples, 1)) * 100).toFixed(2)),
-        phase: 'steady',
+        phase,
       };
     });
 
@@ -6233,6 +6255,9 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
       prompt = rawTemplate.replace(/\{([a-z0-9_]+)\}/gi, (match, key) =>
         Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : match
       );
+      if (vars.ramp_up && vars.steady_state && !/ramp[- ]?up/i.test(prompt)) {
+        prompt += `\n\nLoad Profile Phases: ${vars.duration_desc} — state both the ramp-up and sustained durations in Paragraph 1.`;
+      }
       if (body.scopeLabel && body.scopeLabel !== 'ALL' && body.scopeLabel !== 'Full Run') {
         prompt += `\n\nActive Filter Scope: ${body.scopeLabel}`;
       }
@@ -6289,37 +6314,10 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
     if (!aiResult.ok) {
       return res.json({ ok: false, reason: aiResult.reason });
     }
-    let rawText = aiResult.text;
+    let rawText = sanitizeAiSummaryText(aiResult.text, vars);
 
     if (!rawText || rawText.length < 30) {
       return res.json({ ok: false, reason: 'AI provider returned an empty response.' });
-    }
-
-    // Strip reasoning/thinking blocks emitted by Amplify reasoning models (both "---"-separated
-    // sections and plain blank-line-separated chain-of-thought blocks with no "---" dividers).
-    rawText = rawText
-      .replace(/<(?:think|thinking|reasoning)>[\s\S]*?<\/(?:think|thinking|reasoning)>/gi, '')
-      .trim();
-    const reasoningRe =
-      /\b(I'm|I’m|I will|I'll|I’ll|I've|I’ve|I need to|I should|I see that|I can|I'd|I’d|Let me|Now,\s*let's|Now,\s*let’s|let's get that final|let’s get that final|Planning for|Drafting|Deciding on|Formatting|Creating a|Thinking)\b/i;
-    const hrSections = rawText.split(/\r?\n\s*---+\s*\r?\n/);
-    if (hrSections.length > 1) {
-      while (hrSections.length > 1 && reasoningRe.test(hrSections[0])) {
-        hrSections.shift();
-      }
-      rawText = hrSections.join('\n\n').trim();
-    }
-    const paraBlocks = rawText.split(/\r?\n\s*\r?\n/);
-    if (paraBlocks.length > 1) {
-      let lastReasoningIdx = -1;
-      for (let i = 0; i < paraBlocks.length - 1; i++) {
-        if (reasoningRe.test(paraBlocks[i])) {
-          lastReasoningIdx = i;
-        }
-      }
-      if (lastReasoningIdx >= 0) {
-        rawText = paraBlocks.slice(lastReasoningIdx + 1).join('\n\n').trim();
-      }
     }
 
     const parts = rawText.split(/\r?\n\s*(?:[-*•]\s*)?[*_#]*\s*(?:Next steps|Recommended actions|Key actions)[*_:\s]*\r?\n/i);

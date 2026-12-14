@@ -53,8 +53,7 @@ ai_prompt_template: >
   - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **3,000 ms**). Never
   write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
 
-  - Write duration naturally (e.g. "for **90 minutes**" or "across a **90-minute** run" — NEVER "over a 90 minutes
-  duration").
+  - Write duration and load phases naturally using the provided phase breakdown (e.g. "Over **90 minutes** (**29 min ramp-up** to **289 peak VUs**, **61 min sustained**)" — NEVER compress a ramped test to "289 VUs for 90 minutes" and NEVER write "over a 90 minutes duration").
 
   - If SLA status is **INFO** with **0 breaches** while the slowest transaction exceeds its target, state plainly that
   the target is advisory in this run so there is no apparent contradiction.
@@ -72,7 +71,7 @@ ai_prompt_template: >
 
   Run Date      : {run_date}
 
-  Workload      : {vu_actual} virtual users for {duration_minutes} minutes ({total_requests} total requests)
+  Workload      : {duration_desc} ({total_requests} total requests)
 
   Throughput    : {throughput} TPS
 
@@ -110,8 +109,8 @@ ai_prompt_template: >
 
 
   PARAGRAPH 1: 2 short, punchy sentences. Sentence 1 gives the clear human takeaway for the **{test_type}** run on
-  **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the scale and headline numbers
-  (**{vu_actual} VUs** for **{duration_minutes} minutes**, **{total_requests} requests** at **{throughput} TPS**,
+  **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the workload phases and headline numbers
+  ({duration_desc}, **{total_requests} requests** at **{throughput} TPS**,
   **{error_rate}% errors**, and **{rt_metric}** at **{latency} ms** vs baseline **#{baseline_run_id}**).
 
 
@@ -137,8 +136,7 @@ ai_prompt_template: >
   - Start with "Review...": Suggest checking server/APM metrics or application logs to confirm what drove the latency
   shifts or errors (never guess a root cause).
 
-  - Start with "Re-run...": Suggest re-running the **{test_type}** test (**{vu_actual} VUs**, **{duration_minutes}
-  minutes**) after any fixes to confirm the numbers hold.
+  - Start with "Re-run...": Suggest re-running the **{test_type}** test ({duration_desc}) after any fixes to confirm the numbers hold.
 label_inclusions:
   - UJ
 label_exclusions:

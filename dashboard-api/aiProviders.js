@@ -311,7 +311,13 @@ function buildProviderRequest({ provider, apiKey, prompt, temperature = 0.25, ma
 function extractProviderText(format, data) {
   const f = normalizeFormat(format);
   if (f === 'gemini') {
-    return String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+    const parts = data?.candidates?.[0]?.content?.parts;
+    if (!Array.isArray(parts)) return '';
+    return parts
+      .filter((p) => p && !p.thought && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('\n')
+      .trim();
   }
   if (f === 'amplify') {
     return String(data?.assistant_resp || '').trim();
@@ -384,6 +390,107 @@ async function invokeAiCompletion({
   };
 }
 
+/**
+ * Strips LLM chain-of-thought preambles, short title-cased thinking headers,
+ * and aborted first drafts when a reasoning model restarts the summary.
+ */
+function sanitizeAiSummaryText(rawInput, vars = {}) {
+  let rawText = String(rawInput || '')
+    .replace(/<(?:think|thinking|reasoning)>[\s\S]*?<\/(?:think|thinking|reasoning)>/gi, '')
+    .trim();
+
+  if (!rawText) return '';
+
+  const reasoningRe =
+    /\b(I'm|I’m|I will|I'll|I’ll|I've|I’ve|I need to|I should|I see that|I can|I'd|I’d|Let me|Now,\s*let's|Now,\s*let’s|let's get that final|let’s get that final|Planning for|Drafting|Deciding on|Formatting|Creating a|Thinking)\b/i;
+
+  const hrSections = rawText.split(/\r?\n\s*---+\s*\r?\n/);
+  if (hrSections.length > 1) {
+    while (hrSections.length > 1 && reasoningRe.test(hrSections[0])) {
+      hrSections.shift();
+    }
+    rawText = hrSections.join('\n\n').trim();
+  }
+
+  const paraBlocks = rawText.split(/\r?\n\s*\r?\n/);
+  if (paraBlocks.length > 1) {
+    let lastReasoningIdx = -1;
+    for (let i = 0; i < paraBlocks.length - 1; i++) {
+      if (reasoningRe.test(paraBlocks[i])) {
+        lastReasoningIdx = i;
+      }
+    }
+    if (lastReasoningIdx >= 0) {
+      rawText = paraBlocks.slice(lastReasoningIdx + 1).join('\n\n').trim();
+    }
+  }
+
+  // Strip standalone short title-cased meta-headers emitted at the top of reasoning outputs
+  // (e.g., "Summarizing performance and next steps", "Analyzing test results").
+  const lines = rawText.split(/\r?\n/);
+  while (lines.length > 1) {
+    const first = lines[0].trim();
+    if (!first) {
+      lines.shift();
+      continue;
+    }
+    if (
+      /^(?:[*_#]+\s*)?(?:Summariz|Summaris|Analyz|Analys|Outlin|Prepar|Writ|Structur|Draft|Review|Finaliz|Finalis)(?:ing|e)\b[^.!?]{0,90}$/i.test(
+        first
+      )
+    ) {
+      lines.shift();
+      continue;
+    }
+    break;
+  }
+  rawText = lines.join('\n').trim();
+
+  // Detect aborted/partial first drafts when the model restarts the full summary
+  // (indicated by repeated section headings or repeated Paragraph-1 run-opening lines).
+  const candidateLines = rawText.split(/\r?\n/);
+  const headingRe = /^(?:[-*•]\s*)?[*_#]*\s*(What Improved|What Held Steady|What to Watch)\s*[:*_\s]*$/i;
+  const headingCounts = new Map();
+  let hasDuplicateHeading = false;
+  for (const ln of candidateLines) {
+    const m = ln.trim().match(headingRe);
+    if (m) {
+      const key = m[1].toLowerCase();
+      const next = (headingCounts.get(key) || 0) + 1;
+      headingCounts.set(key, next);
+      if (next > 1) hasDuplicateHeading = true;
+    }
+  }
+
+  const escapedTestType = String(vars.test_type || '')
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedDate = String(vars.run_date || '')
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const openingRe =
+    escapedTestType && escapedDate
+      ? new RegExp(`^The\\s+[*_]*${escapedTestType}[*_]*\\s+run\\s+on\\s+[*_]*${escapedDate}[*_]*\\b`, 'i')
+      : /^The\s+.{3,80}\s+run\s+on\s+[*_]*\d{4}-\d{2}-\d{2}[*_]*\b/i;
+
+  const openingLineIndices = [];
+  for (let i = 0; i < candidateLines.length; i++) {
+    const trimmed = candidateLines[i].trim();
+    if (trimmed && openingRe.test(trimmed)) {
+      openingLineIndices.push(i);
+    }
+  }
+
+  if (openingLineIndices.length > 1 || (hasDuplicateHeading && openingLineIndices.length >= 1)) {
+    const lastOpenIdx = openingLineIndices[openingLineIndices.length - 1];
+    if (lastOpenIdx > 0) {
+      rawText = candidateLines.slice(lastOpenIdx).join('\n').trim();
+    }
+  }
+
+  return rawText;
+}
+
 export {
   DEFAULT_GEMINI_URL,
   DEFAULT_GEMINI_MODEL,
@@ -407,4 +514,5 @@ export {
   buildProviderRequest,
   extractProviderText,
   invokeAiCompletion,
+  sanitizeAiSummaryText,
 };
