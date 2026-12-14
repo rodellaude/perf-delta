@@ -48,6 +48,7 @@ interface TopNavBarProps {
   adminUsername: string | null;
   onOpenLogin: () => void;
   onLogout: () => void;
+  onGoHome?: () => void;
   offlineMode?: boolean;
 }
 
@@ -76,6 +77,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   adminUsername,
   onOpenLogin,
   onLogout,
+  onGoHome,
   offlineMode = false,
 }) => {
   const isVaultRun = selectedRun.source === 'duckdb-vault';
@@ -159,13 +161,25 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
       <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto px-3 py-1.5 lg:px-4">
         {/* Left: Brand + Current Run + Baseline Run + Environment Badge */}
         <div className="flex flex-nowrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 pr-2 border-r border-[#1F2937] shrink-0">
-            <div className="flex h-6 w-6 items-center justify-center rounded bg-[#06B6D4]/15 border border-[#06B6D4]/30 text-[#06B6D4]">
-              <Activity className="h-3.5 w-3.5" />
-            </div>
-            <span className="text-xs font-semibold tracking-wider uppercase text-[#F9FAFB] whitespace-nowrap">
-              Perf-Delta
-            </span>
+          <div className="pr-2 border-r border-[#1F2937] shrink-0">
+            <a
+              href={offlineMode ? '#overview' : `?run=${encodeURIComponent(selectedRun.id)}&tab=overview`}
+              onClick={(e) => {
+                if (onGoHome) {
+                  e.preventDefault();
+                  onGoHome();
+                }
+              }}
+              aria-label="Perf-Delta — Go to Overview"
+              className="group inline-flex items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#06B6D4]"
+            >
+              <div className="flex h-6 w-6 items-center justify-center rounded bg-[#06B6D4]/15 border border-[#06B6D4]/30 text-[#06B6D4] transition-colors group-hover:border-[#06B6D4]/60 group-hover:bg-[#06B6D4]/25">
+                <Activity className="h-3.5 w-3.5" />
+              </div>
+              <span className="text-xs font-semibold tracking-wider uppercase text-[#F9FAFB] whitespace-nowrap transition-colors group-hover:text-[#22D3EE]">
+                Perf-Delta
+              </span>
+            </a>
           </div>
 
           {/* Current Run Selector */}

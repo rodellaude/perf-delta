@@ -1007,6 +1007,11 @@ export const App: React.FC = () => {
         adminUsername={adminUsername}
         onOpenLogin={() => setLoginModalOpen(true)}
         onLogout={handleLogout}
+        onGoHome={() => {
+          setActiveTab('overview');
+          setDrilldownStack([]);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
         offlineMode={isOffline}
       />
 
