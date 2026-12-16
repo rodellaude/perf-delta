@@ -3063,6 +3063,10 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
     }
 
     // Aggregated path: bucketed P50 / P90 / P95 / P99 / Avg / Max
+    const rtBucketExpr =
+      xMode === 'clock'
+        ? `CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT)`
+        : `CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT)`;
     const [bucketRows, seriesBucketRows] = await Promise.all([
       queryAll(
         conn,
@@ -3076,8 +3080,7 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
         SELECT
           CAST(t.run_id AS VARCHAR) AS run_id,
           ${cardAppExpr.replace(/app_name/g, 't.app_name')} AS app_name,
-          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
-          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          ${rtBucketExpr} AS bucket_key,
           COUNT(*) AS tx_count,
           SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count,
           ROUND(AVG(GREATEST(t.elapsed, 0)), 1) AS avg_ms,
@@ -3089,7 +3092,7 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
         FROM ${tbl} t
         JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
         WHERE ${whereT}
-        GROUP BY 1, 2, 3, 4
+        GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
         `
       ),
@@ -3107,14 +3110,13 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
               CAST(t.run_id AS VARCHAR) AS run_id,
               ${cardAppExpr.replace(/app_name/g, 't.app_name')} AS app_name,
               ${seriesExpr.replace(/app_name/g, 't.app_name').replace(/thread_group/g, 't.thread_group').replace(/label/g, 't.label').replace(/success/g, 't.success')} AS series_name,
-              CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
-              CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+              ${rtBucketExpr} AS bucket_key,
               COUNT(*) AS tx_count,
               ROUND(QUANTILE_CONT(GREATEST(t.elapsed, 0), 0.95), 1) AS p95_ms
             FROM ${tbl} t
             JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
             WHERE ${whereT}
-            GROUP BY 1, 2, 3, 4, 5
+            GROUP BY 1, 2, 3, 4
             ORDER BY 1, 2, 4
             `
           )
@@ -3125,9 +3127,10 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
     for (const r of bucketRows) {
       const key = `${String(r.app_name || 'Default App')}||${String(r.run_id)}`;
       if (!bucketsByAppRun.has(key)) bucketsByAppRun.set(key, []);
+      const bKey = toNum(r.bucket_key, 0);
       bucketsByAppRun.get(key).push({
-        elapsedIdx: toNum(r.elapsed_idx, 0),
-        clockEpoch: toNum(r.clock_epoch, 0),
+        elapsedIdx: xMode === 'clock' ? 0 : bKey,
+        clockEpoch: xMode === 'clock' ? bKey : 0,
         count: toNum(r.tx_count, 0),
         errorCount: toNum(r.err_count, 0),
         avgMs: toNum(r.avg_ms, 0),
@@ -3145,7 +3148,7 @@ app.get('/api/runs/:runId/rt-over-time', requireAdmin, async (req, res) => {
       const appName = String(r.app_name || 'Default App');
       const rid = String(r.run_id);
       const sName = String(r.series_name || 'Unknown');
-      const bKey = xMode === 'clock' ? toNum(r.clock_epoch, 0) : toNum(r.elapsed_idx, 0);
+      const bKey = toNum(r.bucket_key, 0);
       if (!seriesTotalsByApp.has(appName)) seriesTotalsByApp.set(appName, new Map());
       const tm = seriesTotalsByApp.get(appName);
       tm.set(sName, (tm.get(sName) || 0) + toNum(r.tx_count, 0));
@@ -3453,8 +3456,11 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
               SELECT
                 CAST(t.run_id AS VARCHAR) AS run_id,
                 ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
-                CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
-                CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+                ${
+                  xMode === 'clock'
+                    ? `CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT)`
+                    : `CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT)`
+                } AS bucket_key,
                 COUNT(*) AS tx_count,
                 ROUND(AVG(${connExprT}), 1) AS connect_ms,
                 ROUND(AVG(${ttfbExprT}), 1) AS ttfb_ms,
@@ -3463,7 +3469,7 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
               FROM ${tbl} t
               JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
               WHERE ${whereT}
-              GROUP BY 1, 2, 3, 4
+              GROUP BY 1, 2, 3
               ORDER BY 1, 2, 3
               `
             ),
@@ -3501,8 +3507,8 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
           : (rawList || []).map((r) => ({
               label:
                 xMode === 'clock'
-                  ? fmtClock(toNum(r.clock_epoch, 0))
-                  : fmtElapsed(toNum(r.elapsed_idx, 0) * bucketSecs),
+                  ? fmtClock(toNum(r.bucket_key, 0))
+                  : fmtElapsed(toNum(r.bucket_key, 0) * bucketSecs),
               count: toNum(r.tx_count, 0),
               connectMs: toNum(r.connect_ms, 0),
               ttfbMs: toNum(r.ttfb_ms, 0),
@@ -3916,6 +3922,10 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
     // 6. NETWORK THROUGHPUT & PAYLOAD SIZE OVER TIME
     // ---------------------------------------------------------
     if (kind === 'network-payload') {
+      const netBucketExpr =
+        xMode === 'clock'
+          ? `CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT)`
+          : `CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT)`;
       const [sumRows, bucketRows] = await Promise.all([
         queryAll(
           conn,
@@ -3945,15 +3955,14 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
           SELECT
             CAST(t.run_id AS VARCHAR) AS run_id,
             ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
-            CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
-            CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+            ${netBucketExpr} AS bucket_key,
             COUNT(*) AS tx_count,
             SUM(GREATEST(COALESCE(t.bytes, 0), 0)) AS rx_bytes,
             SUM(GREATEST(COALESCE(t.sentBytes, 0), 0)) AS tx_bytes
           FROM ${tbl} t
           JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
           WHERE ${whereT}
-          GROUP BY 1, 2, 3, 4
+          GROUP BY 1, 2, 3
           ORDER BY 1, 2, 3
           `
         ),
@@ -3975,9 +3984,10 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
       for (const r of bucketRows) {
         const k = `${String(r.app_name || 'Default App')}||${String(r.run_id)}`;
         if (!bByAppRun.has(k)) bByAppRun.set(k, []);
+        const bKey = toNum(r.bucket_key, 0);
         bByAppRun.get(k).push({
-          elapsedIdx: toNum(r.elapsed_idx, 0),
-          clockEpoch: toNum(r.clock_epoch, 0),
+          elapsedIdx: xMode === 'clock' ? 0 : bKey,
+          clockEpoch: xMode === 'clock' ? bKey : 0,
           count: toNum(r.tx_count, 0),
           rxBytes: toNum(r.rx_bytes, 0),
           txBytes: toNum(r.tx_bytes, 0),
@@ -4071,6 +4081,10 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
     // 4. ERRORS & HTTP STATUS OVER TIME
     // ---------------------------------------------------------
     const statusExprT = "COALESCE(CAST(TRY_CAST(t.responseCode AS BIGINT) AS VARCHAR), NULLIF(TRIM(CAST(t.responseCode AS VARCHAR)), ''), 'ERR')";
+    const errBucketExpr =
+      xMode === 'clock'
+        ? `CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT)`
+        : `CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT)`;
     const [totRows, errStatusRows] = await Promise.all([
       queryAll(
         conn,
@@ -4084,14 +4098,13 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
         SELECT
           CAST(t.run_id AS VARCHAR) AS run_id,
           ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
-          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
-          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          ${errBucketExpr} AS bucket_key,
           COUNT(*) AS total_count,
           SUM(CASE WHEN ${isPassExpr.replace(/success/g, 't.success')} THEN 0 ELSE 1 END) AS err_count
         FROM ${tbl} t
         JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
         WHERE ${whereT}
-        GROUP BY 1, 2, 3, 4
+        GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
         `
       ),
@@ -4107,14 +4120,13 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
         SELECT
           CAST(t.run_id AS VARCHAR) AS run_id,
           ${appExpr.replace(/app_name/g, 't.app_name')} AS app_name,
-          CAST(FLOOR(GREATEST(epoch(t.timestamp) - rs.start_epoch, 0) / ${bucketSecs}) AS BIGINT) AS elapsed_idx,
-          CAST(FLOOR(epoch(t.timestamp) / ${bucketSecs}) * ${bucketSecs} AS BIGINT) AS clock_epoch,
+          ${errBucketExpr} AS bucket_key,
           ${statusExprT} AS status_code,
           COUNT(*) AS err_count
         FROM ${tbl} t
         JOIN run_starts rs ON CAST(t.run_id AS VARCHAR) = rs.run_id
         WHERE ${whereT} AND NOT (${isPassExpr.replace(/success/g, 't.success')})
-        GROUP BY 1, 2, 3, 4, 5
+        GROUP BY 1, 2, 3, 4
         ORDER BY 1, 2, 3
         `
       ),
@@ -4133,9 +4145,10 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
       }
       const key = `${appName}||${rid}`;
       if (!totByAppRun.has(key)) totByAppRun.set(key, []);
+      const bKey = toNum(r.bucket_key, 0);
       totByAppRun.get(key).push({
-        elapsedIdx: toNum(r.elapsed_idx, 0),
-        clockEpoch: toNum(r.clock_epoch, 0),
+        elapsedIdx: xMode === 'clock' ? 0 : bKey,
+        clockEpoch: xMode === 'clock' ? bKey : 0,
         totalCount: toNum(r.total_count, 0),
         errCount: toNum(r.err_count, 0),
       });
@@ -4148,7 +4161,7 @@ app.get('/api/runs/:runId/diagnostics/:kind', requireAdmin, async (req, res) => 
       const rid = String(r.run_id);
       const code = String(r.status_code || 'ERR');
       const cnt = toNum(r.err_count, 0);
-      const bKey = xMode === 'clock' ? toNum(r.clock_epoch, 0) : toNum(r.elapsed_idx, 0);
+      const bKey = toNum(r.bucket_key, 0);
       if (!statusTotalsByApp.has(appName)) statusTotalsByApp.set(appName, new Map());
       const tm = statusTotalsByApp.get(appName);
       tm.set(code, (tm.get(code) || 0) + cnt);
