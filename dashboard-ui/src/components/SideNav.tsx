@@ -132,7 +132,7 @@ export const SideNav: React.FC<SideNavProps> = ({
       ? [
           {
             id: 'custom-charts' as DashboardTab,
-            label: 'Custom Charts',
+            label: 'Additional Charts',
             icon: <PieChart className="h-4 w-4 shrink-0" />,
             badge: customChartCount > 0 ? customChartCount : undefined,
             badgeTone: 'cyan' as const,

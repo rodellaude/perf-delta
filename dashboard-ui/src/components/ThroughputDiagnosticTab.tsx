@@ -1344,7 +1344,7 @@ export const ThroughputDiagnosticTab: React.FC<ThroughputDiagnosticTabProps> = (
       }
       onChartSaved(data.chart, Boolean(data.showInReport));
       setCustomTitle('');
-      setSavedNotice(`Added "${titleToSave}" to Custom Charts`);
+      setSavedNotice(`Added "${titleToSave}" to Additional Charts`);
       window.setTimeout(() => setSavedNotice(null), 4000);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save throughput chart.');
@@ -1599,7 +1599,7 @@ export const ThroughputDiagnosticTab: React.FC<ThroughputDiagnosticTabProps> = (
             ) : (
               <PlusCircle className="h-3.5 w-3.5" />
             )}
-            <span>Add to Custom Charts</span>
+            <span>Add to Additional Charts</span>
           </button>
           {savedNotice && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#34D399]">

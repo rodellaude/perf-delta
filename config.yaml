@@ -162,8 +162,7 @@ ai_prompt_template: >
 
   - Start with "Re-run...": Suggest re-running the **{test_type}** test ({duration_desc}) after any fixes to confirm the
   numbers hold.
-label_inclusions:
-  - UJ
+label_inclusions: []
 label_exclusions:
   - c_Thinktime
   - Test Action
@@ -174,7 +173,7 @@ label_exclusions:
   - BDR_pacing
   - TAS_pacing
   - c_CMS_Pacing
-tool_type: jmeter
+tool_type: acc_jmeter
 tool_mappings:
   jmeter:
     timestamp: timeStamp
@@ -239,6 +238,18 @@ tool_mappings:
     allThreads: user_count
     userPath: method
     failureMessage: exception
+  acc_jmeter:
+    timestamp: startTime
+    elapsed: elapsedTime
+    label: sampleLabel
+    success: isSuccsessful
+    responseCode: responseCode
+    threadName: threadName
+    bytes: receivedBytes
+    sentBytes: sentBytes
+    URL: URL
+    Latency: TimeToFirstByte
+    Connect: ConnectTime
 bin_size: 60
 user_action_filter: .*
 tool_profiles:
@@ -360,6 +371,26 @@ tool_profiles:
       allThreads: user_count
       userPath: method
       failureMessage: exception
+  acc_jmeter:
+    name: ACC JMeter
+    parserMode: wide-csv
+    latencyUnit: ms
+    delimiter: auto
+    fileExtensions:
+      - .csv
+    description: Custom CSV performance result profile
+    mapping:
+      timestamp: startTime
+      elapsed: elapsedTime
+      label: sampleLabel
+      success: isSuccsessful
+      responseCode: responseCode
+      threadName: threadName
+      bytes: receivedBytes
+      sentBytes: sentBytes
+      URL: URL
+      Latency: TimeToFirstByte
+      Connect: ConnectTime
 confluence:
   deploymentType: cloud
   authType: basic
@@ -380,3 +411,5 @@ email:
   defaultCc: ""
   attachOfflineHtml: true
   attachExcel: true
+ai_chatbot_enabled: true
+ai_chatbot_allow_viewers: false

@@ -962,10 +962,10 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
       if (isUpdating) {
         onChartUpdated?.(data.chart as SavedDiagnosticChart);
         onCancelEdit?.();
-        setSaveMessage(`Updated "${finalTitle}" in Custom Charts`);
+        setSaveMessage(`Updated "${finalTitle}" in Additional Charts`);
       } else {
         onChartSaved?.(data.chart as SavedDiagnosticChart, data.showInReport !== false);
-        setSaveMessage(`Added "${finalTitle}" to Custom Charts`);
+        setSaveMessage(`Added "${finalTitle}" to Additional Charts`);
       }
       setShowSaveBar(false);
       setCustomChartTitle('');
@@ -2883,7 +2883,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                       }`}
                     >
                       <PlusCircle className="h-3 w-3" />
-                      Add to Custom Charts
+                      Add to Additional Charts
                     </button>
                     <button
                       type="button"
@@ -2943,7 +2943,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                   type="text"
                   value={customChartTitle}
                   onChange={(e) => setCustomChartTitle(e.target.value)}
-                  placeholder="Enter a custom chart title for Custom Charts & HTML Export..."
+                  placeholder="Enter a custom chart title for Additional Charts & HTML Export..."
                   autoFocus
                   className="min-w-[260px] flex-1 rounded border border-[#374151] bg-[#111827] px-2.5 py-1 text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#10B981] focus:outline-none"
                 />
@@ -2953,7 +2953,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                   className="inline-flex items-center gap-1 rounded border border-[#10B981]/50 bg-[#10B981]/20 px-3 py-1 text-[11px] font-semibold text-[#34D399] hover:bg-[#10B981]/30 disabled:opacity-50"
                 >
                   {savingChart ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-                  {editingChart ? 'Update Saved Chart' : 'Save to Custom Charts'}
+                  {editingChart ? 'Update Saved Chart' : 'Save to Additional Charts'}
                 </button>
                 {editingChart && (
                   <button
@@ -2990,7 +2990,7 @@ export const ChartStudioView: React.FC<ChartStudioViewProps> = ({
                     onClick={onOpenCustomCharts}
                     className="rounded border border-[#10B981]/40 bg-[#0B0F19]/60 px-2 py-0.5 text-[10.5px] font-semibold text-[#34D399] hover:bg-[#10B981]/20"
                   >
-                    View in Custom Charts →
+                    View in Additional Charts →
                   </button>
                 )}
               </div>

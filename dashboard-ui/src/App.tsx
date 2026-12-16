@@ -11,7 +11,7 @@
  *  - Pure-TS offline Static HTML report export (`exportStaticHtmlReport`)
  */
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertOctagon, ArrowRight, Flame, Loader2 } from 'lucide-react';
+import { AlertOctagon, ArrowRight, Flame, Loader2, Sparkles } from 'lucide-react';
 import { MOCK_TEST_RUNS } from './data/mockPerformanceData';
 import {
   PerformanceTestRun,
@@ -63,6 +63,9 @@ const ConfluencePublishModal = lazy(() =>
 );
 const EmailReportModal = lazy(() =>
   import('./components/EmailReportModal').then((m) => ({ default: m.EmailReportModal }))
+);
+const AiChatDrawer = lazy(() =>
+  import('./components/AiChatDrawer').then((m) => ({ default: m.AiChatDrawer }))
 );
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
@@ -360,6 +363,9 @@ export const App: React.FC = () => {
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [confluenceModalOpen, setConfluenceModalOpen] = useState<boolean>(false);
   const [emailModalOpen, setEmailModalOpen] = useState<boolean>(false);
+  const [aiChatbotEnabled, setAiChatbotEnabled] = useState<boolean>(false);
+  const [aiChatbotAllowViewers, setAiChatbotAllowViewers] = useState<boolean>(false);
+  const [aiChatOpen, setAiChatOpen] = useState<boolean>(false);
   const [activeAiSummary, setActiveAiSummary] = useState<AiSummaryPayload | null>(
     offlineData?.aiSummary?.payload ?? null
   );
@@ -547,6 +553,10 @@ export const App: React.FC = () => {
           setIsAdmin(Boolean(data.authenticated));
           setAdminUsername(data.username || null);
           setSetupRequired(Boolean(data.setupRequired));
+          if (data.aiChatbot) {
+            setAiChatbotEnabled(Boolean(data.aiChatbot.enabled));
+            setAiChatbotAllowViewers(Boolean(data.aiChatbot.allowViewers));
+          }
           if (data.themes) {
             if (data.themes.darkTheme) {
               setDarkThemePreset(normalizeDarkThemePreset(data.themes.darkTheme));
@@ -1475,12 +1485,18 @@ export const App: React.FC = () => {
             {activeTab === 'settings' && isAdmin && (
               <SettingsView
                 vaultRuns={runs.filter((r) => r.source === 'duckdb-vault')}
-                onSettingsSaved={async (updatedThemes) => {
-                  if (updatedThemes?.darkTheme) {
-                    setDarkThemePreset(normalizeDarkThemePreset(updatedThemes.darkTheme));
+                onSettingsSaved={async (updated) => {
+                  if (updated?.darkTheme) {
+                    setDarkThemePreset(normalizeDarkThemePreset(updated.darkTheme));
                   }
-                  if (updatedThemes?.lightTheme) {
-                    setLightThemePreset(normalizeLightThemePreset(updatedThemes.lightTheme));
+                  if (updated?.lightTheme) {
+                    setLightThemePreset(normalizeLightThemePreset(updated.lightTheme));
+                  }
+                  if (typeof updated?.aiChatbotEnabled === 'boolean') {
+                    setAiChatbotEnabled(updated.aiChatbotEnabled);
+                  }
+                  if (typeof updated?.aiChatbotAllowViewers === 'boolean') {
+                    setAiChatbotAllowViewers(updated.aiChatbotAllowViewers);
                   }
                   await loadVaultRuns(true);
                 }}
@@ -1586,7 +1602,28 @@ export const App: React.FC = () => {
             onOpenSettings={() => setActiveTab('settings')}
           />
         )}
+        {!isOffline && aiChatbotEnabled && (isAdmin || aiChatbotAllowViewers) && aiChatOpen && (
+          <AiChatDrawer
+            isOpen={aiChatOpen}
+            onClose={() => setAiChatOpen(false)}
+            run={selectedRun}
+            baselineRuns={baselineRuns}
+            selectedApp={scopeLabel}
+            isAdmin={isAdmin}
+          />
+        )}
       </Suspense>
+      {!isOffline && aiChatbotEnabled && (isAdmin || aiChatbotAllowViewers) && !aiChatOpen && (
+        <button
+          type="button"
+          onClick={() => setAiChatOpen(true)}
+          className="no-print fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full border border-[#06B6D4]/60 bg-[#111827] px-4 py-2 text-xs font-semibold text-[#22D3EE] shadow-xl hover:bg-[#06B6D4]/15 transition-all"
+          title="Ask Perf-Delta AI about this run or query DuckDB"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          Ask AI
+        </button>
+      )}
       <GlobalTooltipLayer />
     </div>
   );

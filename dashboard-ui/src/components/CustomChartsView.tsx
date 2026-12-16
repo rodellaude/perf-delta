@@ -418,7 +418,7 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
             <div className="flex items-center gap-2">
               <PieChart className="h-4 w-4 text-[#06B6D4]" />
               <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
-                Custom Charts
+                Additional Charts
               </h2>
               <span className="metric-num rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10px] text-[#9CA3AF]">
                 {charts.length} {charts.length === 1 ? 'chart' : 'charts'}
@@ -437,7 +437,7 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
                     ? 'border-[#10B981]/45 bg-[#10B981]/12 text-[#34D399]'
                     : 'border-[#1F2937] bg-[#0B0F19] text-[#9CA3AF] hover:border-[#374151]'
                 }`}
-                title="When ON, Custom Charts is shown to viewers on the web server and included in exported offline HTML reports."
+                title="When ON, Additional Charts is shown to viewers on the web server and included in exported offline HTML reports."
               >
                 <input
                   type="checkbox"
@@ -476,7 +476,7 @@ export const CustomChartsView: React.FC<CustomChartsViewProps> = ({
       {charts.length === 0 ? (
         <div className="rounded-lg border border-[#1F2937] bg-[#111827] px-6 py-14 text-center space-y-2">
           <div className="text-xs font-medium text-[#D1D5DB]">
-            No custom charts have been added to this run yet.
+            No additional charts have been added to this run yet.
           </div>
           {isAdmin && !offlineMode && (
             <div>

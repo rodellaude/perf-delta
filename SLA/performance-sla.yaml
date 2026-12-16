@@ -54,10 +54,10 @@ response_time_sla:
   unit: ms
   default_threshold: 5000
   overrides:
-    - label: MyMSD
-      threshold: 3000
-    - label: CMS
-      threshold: 100
+    - label: UJ10_01_EnterSearchTermAndSearch_Overall
+      threshold: 10000
+    - label: UJ10_01b_EnterSearchTermAndSearch_AnnualPlan
+      threshold: 10000
     - label: MyMSD_003_Login_ButtonSelection_Registration
       threshold: 2000
   tolerance_pct: 0

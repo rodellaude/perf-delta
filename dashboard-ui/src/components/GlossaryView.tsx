@@ -555,7 +555,7 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
           <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
               <SlidersHorizontal className="h-3.5 w-3.5 text-[#06B6D4]" />
-              Chart Studio &amp; Custom Charts Quick-Start (Admin)
+              Chart Studio &amp; Additional Charts Quick-Start (Admin)
             </h3>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs text-[#D1D5DB]">
               <div className="rounded border border-[#1F2937] bg-[#0B0F19]/60 p-3 space-y-1">
@@ -571,9 +571,9 @@ export const GlossaryView: React.FC<GlossaryViewProps> = ({
                 </p>
               </div>
               <div className="rounded border border-[#1F2937] bg-[#0B0F19]/60 p-3 space-y-1">
-                <div className="font-semibold text-[#F9FAFB]">3. Publish to Custom Charts</div>
+                <div className="font-semibold text-[#F9FAFB]">3. Publish to Additional Charts</div>
                 <p className="text-[11px] leading-relaxed text-[#9CA3AF]">
-                  Click <strong>Save to Custom Charts</strong> (or save a reusable Template). In <strong>Custom Charts</strong>, add written or AI-assisted observations, reorder cards, and toggle visibility in stakeholder &amp; Offline HTML reports.
+                  Click <strong>Save to Additional Charts</strong> (or save a reusable Template). In <strong>Additional Charts</strong>, add written or AI-assisted observations, reorder cards, and toggle visibility in stakeholder &amp; Offline HTML reports.
                 </p>
               </div>
             </div>

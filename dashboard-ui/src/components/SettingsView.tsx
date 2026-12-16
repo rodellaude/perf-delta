@@ -77,6 +77,8 @@ interface SettingsPayload {
     aiModelId: string;
     providers?: Record<string, AiProviderConfig>;
     aiPromptTemplate: string;
+    chatbotEnabled?: boolean;
+    chatbotAllowViewers?: boolean;
     hasGeminiKey: boolean;
     geminiKeyMasked: string;
     hasGeminiEnvVar: boolean;
@@ -134,7 +136,12 @@ interface SettingsPayload {
 
 interface SettingsViewProps {
   vaultRuns: PerformanceTestRun[];
-  onSettingsSaved: (updatedThemes?: { darkTheme?: string; lightTheme?: string }) => Promise<void> | void;
+  onSettingsSaved: (updated?: {
+    darkTheme?: string;
+    lightTheme?: string;
+    aiChatbotEnabled?: boolean;
+    aiChatbotAllowViewers?: boolean;
+  }) => Promise<void> | void;
   onOpenRegisterView?: () => void;
 }
 
@@ -339,6 +346,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         await onSettingsSaved({
         darkTheme: data.settings?.general?.darkTheme,
         lightTheme: data.settings?.general?.lightTheme,
+        aiChatbotEnabled: data.settings?.ai?.chatbotEnabled === true,
+        aiChatbotAllowViewers: data.settings?.ai?.chatbotAllowViewers === true,
       });
         setRegStatus({
           ok: true,
@@ -379,6 +388,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await onSettingsSaved({
         darkTheme: data.settings?.general?.darkTheme,
         lightTheme: data.settings?.general?.lightTheme,
+        aiChatbotEnabled: data.settings?.ai?.chatbotEnabled === true,
+        aiChatbotAllowViewers: data.settings?.ai?.chatbotAllowViewers === true,
       });
       setSavedBanner(`Deleted run #${rawId} from Performance_Vault.db.`);
       window.setTimeout(() => setSavedBanner(null), 4000);
@@ -525,6 +536,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await onSettingsSaved({
         darkTheme: data.settings?.general?.darkTheme,
         lightTheme: data.settings?.general?.lightTheme,
+        aiChatbotEnabled: data.settings?.ai?.chatbotEnabled === true,
+        aiChatbotAllowViewers: data.settings?.ai?.chatbotAllowViewers === true,
       });
       setSavedBanner('Settings saved to YAML & live metrics refreshed.');
       window.setTimeout(() => setSavedBanner(null), 4000);
@@ -2372,6 +2385,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               )}
             </div>
+          </div>
+
+          {/* Ask Perf-Delta AI Chatbot Toggle */}
+          <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-semibold text-[#F9FAFB]">
+                  Enable &ldquo;Ask Perf-Delta AI&rdquo; Chatbot Drawer
+                </div>
+                <div className="text-[11px] text-[#9CA3AF]">
+                  Adds a lightweight Q&amp;A assistant drawer wired to your active AI provider and read-only DuckDB queries.
+                </div>
+              </div>
+              <label className="relative inline-flex cursor-pointer items-center shrink-0">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.ai.chatbotEnabled)}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      ai: { ...draft.ai, chatbotEnabled: e.target.checked },
+                    })
+                  }
+                  className="peer sr-only"
+                />
+                <div className="h-5 w-9 rounded-full bg-[#1F2937] peer-checked:bg-[#06B6D4] after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all peer-checked:after:translate-x-4" />
+              </label>
+            </div>
+
+            {draft.ai.chatbotEnabled && (
+              <div className="flex items-center justify-between gap-4 border-t border-[#1F2937] pt-3">
+                <div>
+                  <div className="text-xs font-medium text-[#D1D5DB]">
+                    Allow Read-Only Viewers to Chat
+                  </div>
+                  <div className="text-[11px] text-[#9CA3AF]">
+                    When off, only signed-in Admins can use Ask Perf-Delta AI (protects API token quota). Rate-limited to 20 questions / 10 min per IP.
+                  </div>
+                </div>
+                <label className="relative inline-flex cursor-pointer items-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.ai.chatbotAllowViewers)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        ai: { ...draft.ai, chatbotAllowViewers: e.target.checked },
+                      })
+                    }
+                    className="peer sr-only"
+                  />
+                  <div className="h-5 w-9 rounded-full bg-[#1F2937] peer-checked:bg-[#06B6D4] after:absolute after:left-[2px] after:top-[2px] after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-all peer-checked:after:translate-x-4" />
+                </label>
+              </div>
+            )}
           </div>
         </div>
       )}

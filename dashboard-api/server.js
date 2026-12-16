@@ -1306,6 +1306,10 @@ app.get('/api/auth/status', (req, res) => {
     username: sess ? sess.username : null,
     setupRequired,
     themes: resolveWorkspaceThemes(cfg),
+    aiChatbot: {
+      enabled: cfg.ai_chatbot_enabled === true,
+      allowViewers: cfg.ai_chatbot_allow_viewers === true,
+    },
   });
 });
 
@@ -6592,6 +6596,8 @@ function buildSettingsPayload() {
       aiModelId: aiResolved.modelId,
       providers: enrichedProviders,
       aiPromptTemplate: String(cfg.ai_prompt_template || ''),
+      chatbotEnabled: cfg.ai_chatbot_enabled === true,
+      chatbotAllowViewers: cfg.ai_chatbot_allow_viewers === true,
       hasGeminiKey: Boolean(geminiKey),
       geminiKeyMasked: maskSecret(geminiKey),
       hasGeminiEnvVar: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
@@ -6786,6 +6792,12 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       cfg.ai_model_id = nextProvidersYaml[chosenProvider].model_id;
       if (a.aiPromptTemplate !== undefined && String(a.aiPromptTemplate).trim()) {
         cfg.ai_prompt_template = String(a.aiPromptTemplate);
+      }
+      if (a.chatbotEnabled !== undefined) {
+        cfg.ai_chatbot_enabled = Boolean(a.chatbotEnabled);
+      }
+      if (a.chatbotAllowViewers !== undefined) {
+        cfg.ai_chatbot_allow_viewers = Boolean(a.chatbotAllowViewers);
       }
     }
 
@@ -7345,6 +7357,217 @@ app.post('/api/email/send', requireAdmin, express.json({ limit: '15mb' }), async
   } catch (err) {
     console.error('[dashboard-api] Email send failed:', err.message);
     return res.status(500).json({ ok: false, error: err?.message || 'Failed to send email.' });
+  }
+});
+
+// ============================================================
+// ASK PERF-DELTA AI CHATBOT (Toggleable, Grounded in Read-Only DuckDB)
+// ============================================================
+
+const chatRateBuckets = new Map();
+function checkChatRateLimit(req) {
+  const ip = getClientIp(req);
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const maxReqs = 20;
+  const arr = (chatRateBuckets.get(ip) || []).filter((t) => now - t < windowMs);
+  if (arr.length >= maxReqs) {
+    chatRateBuckets.set(ip, arr);
+    return false;
+  }
+  arr.push(now);
+  chatRateBuckets.set(ip, arr);
+  if (chatRateBuckets.size > 500) {
+    for (const [k, v] of chatRateBuckets.entries()) {
+      if (v.every((t) => now - t >= windowMs)) chatRateBuckets.delete(k);
+    }
+  }
+  return true;
+}
+
+async function runReadOnlyChatSql(dbPath, rawSql, maxRows = 50) {
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return { ok: false, error: 'DuckDB vault is unavailable.' };
+  }
+  const check = isReadOnlySql(rawSql);
+  if (!check.ok) {
+    return { ok: false, error: check.reason };
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath, {
+      access_mode: 'READ_ONLY',
+      enable_external_access: 'false',
+    });
+    conn = await instance.connect();
+    const rawRows = await queryAll(conn, check.sql);
+    const sliced = rawRows.slice(0, maxRows);
+    const cols = sliced.length > 0 ? Object.keys(sliced[0]) : [];
+    const rows = sliced.map((r) => {
+      const out = {};
+      for (const c of cols) out[c] = serializeDbCell(r[c]);
+      return out;
+    });
+    return { ok: true, sql: check.sql, totalRows: rawRows.length, rows };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'DuckDB query failed.' };
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+}
+
+app.post('/api/ai-chat', async (req, res) => {
+  try {
+    const { cfg, sec } = loadSettingsFiles();
+    if (cfg?.ai_chatbot_enabled !== true) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Ask Perf-Delta AI chatbot is currently disabled. Enable it in Settings → AI Executive Summary.',
+      });
+    }
+    const sess = getSession(req);
+    if (!sess && cfg?.ai_chatbot_allow_viewers !== true) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Sign in as Admin to use Ask Perf-Delta AI (or enable Viewer access in Settings).',
+      });
+    }
+    if (!checkChatRateLimit(req)) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Rate limit reached (20 questions per 10 minutes). Please wait a moment.',
+      });
+    }
+
+    const aiResolved = resolveAiProviders(cfg);
+    const activeProvider = aiResolved.active;
+    const apiKey = resolveProviderApiKey(activeProvider.id, sec);
+    if (activeProvider.authType !== 'none' && !apiKey) {
+      return res.status(400).json({
+        ok: false,
+        error: `Active AI provider (${activeProvider.name}) has no API key configured in Settings.`,
+      });
+    }
+
+    const body = req.body || {};
+    const userMessage = String(body.message || '').trim().slice(0, 1500);
+    if (!userMessage) {
+      return res.status(400).json({ ok: false, error: 'Message is required.' });
+    }
+    const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+    const ctx = body.context && typeof body.context === 'object' ? body.context : {};
+
+    const schemaNote = [
+      'DuckDB Read-Only Schema (for cross-run or deep drilldown queries if active context is insufficient):',
+      '- agg_run_summary(run_id, project_name, test_name, start_time, end_time, total_samples, failed_samples, avg_ms, p90_ms, p95_ms, p99_ms, max_ms, peak_vus, avg_tps, tool_type)',
+      '- agg_scenarios(run_id, app_name, scenario, samples, failed, avg_ms, p90_ms, p95_ms, max_ms, tps)',
+      '- agg_endpoints(run_id, app_name, scenario, endpoint, samples, failed, avg_ms, p90_ms, p95_ms, p99_ms, max_ms, tps)',
+      '- agg_timeseries(run_id, bucket_ts, samples, errors, avg_ms, p90_ms, p95_ms, p99_ms, active_vus)',
+      '- agg_errors(run_id, app_name, scenario, endpoint, url, response_code, response_message, failure_message, count)',
+    ].join('\n');
+
+    const historyBlock = history.length
+      ? '\nRecent Conversation:\n' +
+        history
+          .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content || '').slice(0, 500)}`)
+          .join('\n')
+      : '';
+
+    const step1Prompt = [
+      'You are Ask Perf-Delta AI, a concise, accurate performance engineering assistant.',
+      'Rules:',
+      '- Use ONLY verified numbers from the Active Run Context or a DuckDB SQL result. Never invent metrics or root causes.',
+      '- Keep answers crisp, plain-English, and scannable (use **bold** for key numbers/names and "- " bullets).',
+      '- If the Active Run Context below already answers the question, answer directly.',
+      '- If you need deeper data (e.g. comparing other historical runs, raw timestamps, or error details not shown), respond ONLY with a single ```sql SELECT ... LIMIT 50 ``` block.',
+      '',
+      'Active Run Context:',
+      JSON.stringify(ctx, null, 2).slice(0, 6000),
+      '',
+      schemaNote,
+      historyBlock,
+      '',
+      `User Question: ${userMessage}`,
+    ].join('\n');
+
+    const step1 = await invokeAiCompletion({
+      provider: activeProvider,
+      apiKey,
+      prompt: step1Prompt,
+      temperature: 0.2,
+      maxOutputTokens: 1024,
+      timeoutMs: 30000,
+    });
+    if (!step1.ok) {
+      return res.status(502).json({ ok: false, error: step1.reason });
+    }
+
+    let text1 = sanitizeAiSummaryText(step1.text, {});
+    const sqlMatch = text1.match(/```sql\s*([\s\S]*?)```/i);
+
+    let sqlUsed = null;
+    let rowCount = 0;
+
+    if (sqlMatch && sqlMatch[1]) {
+      const { dbPath } = loadConfig();
+      const dbRes = await runReadOnlyChatSql(dbPath, sqlMatch[1].trim(), 50);
+      if (dbRes.ok) {
+        sqlUsed = dbRes.sql;
+        rowCount = dbRes.totalRows;
+        const step2Prompt = [
+          'You are Ask Perf-Delta AI. Answer the user question using ONLY the verified DuckDB query results and Active Run Context below.',
+          'Keep the response concise, plain-English, and scannable (use **bold** for key numbers/names and "- " bullets). Do not output SQL.',
+          '',
+          `User Question: ${userMessage}`,
+          `Executed SQL: ${dbRes.sql}`,
+          `Query Result (${dbRes.totalRows} rows, showing up to 50):`,
+          JSON.stringify(dbRes.rows, null, 2).slice(0, 6000),
+        ].join('\n');
+
+        const step2 = await invokeAiCompletion({
+          provider: activeProvider,
+          apiKey,
+          prompt: step2Prompt,
+          temperature: 0.2,
+          maxOutputTokens: 1024,
+          timeoutMs: 30000,
+        });
+        if (!step2.ok) {
+          return res.status(502).json({ ok: false, error: step2.reason });
+        }
+        text1 = sanitizeAiSummaryText(step2.text, {});
+      } else {
+        // If SQL validation/execution failed, ask once without SQL
+        const fallbackPrompt = [
+          'Answer the user question concisely using only the Active Run Context below (note briefly if historical DB details were unavailable).',
+          JSON.stringify(ctx, null, 2).slice(0, 6000),
+          `User Question: ${userMessage}`,
+        ].join('\n');
+        const step2 = await invokeAiCompletion({
+          provider: activeProvider,
+          apiKey,
+          prompt: fallbackPrompt,
+          temperature: 0.2,
+          maxOutputTokens: 768,
+          timeoutMs: 25000,
+        });
+        if (step2.ok) text1 = sanitizeAiSummaryText(step2.text, {});
+      }
+    }
+
+    return res.json({
+      ok: true,
+      answer: text1 || 'No response returned by the AI provider.',
+      sqlUsed,
+      rowCount,
+      provider: activeProvider.name,
+      model: activeProvider.modelId,
+    });
+  } catch (err) {
+    console.error('[dashboard-api] /api/ai-chat failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'AI chat request failed.' });
   }
 });
 

@@ -1435,7 +1435,7 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
       }
       onChartSaved(data.chart, Boolean(data.showInReport));
       setCustomTitle('');
-      setSavedNotice(`Added "${titleToSave}" to Custom Charts`);
+      setSavedNotice(`Added "${titleToSave}" to Additional Charts`);
       window.setTimeout(() => setSavedNotice(null), 4000);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save custom chart.');
@@ -1513,7 +1513,7 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
             </div>
             <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
               Ready-to-use diagnostic charts with independent local scope filters and multi-baseline comparison. Pin any chart to{' '}
-              <strong className="text-[#D1D5DB]">Custom Charts</strong> to include it in your report.
+              <strong className="text-[#D1D5DB]">Additional Charts</strong> to include it in your report.
             </p>
           </div>
 
@@ -1522,7 +1522,7 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
             onClick={onOpenCustomCharts}
             className="inline-flex items-center gap-1.5 rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-[11px] font-medium text-[#22D3EE] hover:border-[#06B6D4]/50 transition-colors"
           >
-            <span>Open Custom Charts ({savedChartCount})</span>
+            <span>Open Additional Charts ({savedChartCount})</span>
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -1853,7 +1853,7 @@ export const DiagnosticChartsView: React.FC<DiagnosticChartsViewProps> = ({
             ) : (
               <PlusCircle className="h-3.5 w-3.5" />
             )}
-            <span>Add to Custom Charts</span>
+            <span>Add to Additional Charts</span>
           </button>
           {savedNotice && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#34D399]">
