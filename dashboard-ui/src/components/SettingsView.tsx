@@ -13,10 +13,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Database,
+  FileCode2,
   FilterX,
   FolderCog,
   KeyRound,
   Loader2,
+  Mail,
   Plug,
   Plus,
   RotateCcw,
@@ -87,6 +89,32 @@ interface SettingsPayload {
     hardcoded: string[];
   };
   sources?: SourcesSettings;
+  confluence?: {
+    deploymentType: 'cloud' | 'datacenter';
+    authType: 'basic' | 'pat';
+    baseUrl: string;
+    email: string;
+    defaultSpaceKey: string;
+    defaultParentPageId: string;
+    attachOfflineHtml: boolean;
+    attachExcel: boolean;
+    updateIfExists: boolean;
+    hasToken: boolean;
+    tokenMasked: string;
+  };
+  email?: {
+    host: string;
+    port: number;
+    secure: 'starttls' | 'ssl' | 'none';
+    user: string;
+    from: string;
+    defaultTo: string;
+    defaultCc: string;
+    attachOfflineHtml: boolean;
+    attachExcel: boolean;
+    hasPassword: boolean;
+    passwordMasked: string;
+  };
   sla: {
     showOverallStatus: boolean;
     responseTime: {
@@ -110,7 +138,7 @@ interface SettingsViewProps {
   onOpenRegisterView?: () => void;
 }
 
-type SettingsSubTab = 'sla' | 'ai' | 'sources' | 'exclusions' | 'runs' | 'general';
+type SettingsSubTab = 'sla' | 'ai' | 'sources' | 'confluence' | 'email' | 'exclusions' | 'runs' | 'general';
 
 const COMMON_TIMEZONES = [
   'Pacific/Auckland',
@@ -201,6 +229,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Ephemeral secret inputs per provider (never pre-populated from server)
   const [providerKeyDrafts, setProviderKeyDrafts] = useState<Record<string, string>>({});
+  const [confluenceTokenDraft, setConfluenceTokenDraft] = useState('');
+  const [clearConfluenceToken, setClearConfluenceToken] = useState(false);
+  const [confluenceUrlPaste, setConfluenceUrlPaste] = useState('');
+  const [testingConfluence, setTestingConfluence] = useState(false);
+  const [confluenceTestResult, setConfluenceTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [savedAiCount, setSavedAiCount] = useState<number>(0);
+  const [clearingAiCache, setClearingAiCache] = useState(false);
+  const [smtpPasswordDraft, setSmtpPasswordDraft] = useState('');
+  const [clearSmtpPassword, setClearSmtpPassword] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [emailTestResult, setEmailTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [clearedProviderKeys, setClearedProviderKeys] = useState<Record<string, boolean>>({});
 
   // Add Custom AI Provider inline form state
@@ -394,8 +433,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDraft(structuredClone(data.settings));
       setProviderKeyDrafts({});
       setClearedProviderKeys({});
+      setConfluenceTokenDraft('');
+      setClearConfluenceToken(false);
+      setConfluenceTestResult(null);
+      setSmtpPasswordDraft('');
+      setClearSmtpPassword(false);
+      setEmailTestResult(null);
       setShowAddProvider(false);
       setAddProvError(null);
+      fetch('/api/ai-summary/stats')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => {
+          if (s && typeof s.count === 'number') setSavedAiCount(s.count);
+        })
+        .catch(() => {});
     } catch (err) {
       setError(
         err instanceof Error
@@ -413,7 +464,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const hasPendingSecretChanges =
     Object.values(providerKeyDrafts).some((v) => v.trim().length > 0) ||
-    Object.values(clearedProviderKeys).some(Boolean);
+    Object.values(clearedProviderKeys).some(Boolean) ||
+    confluenceTokenDraft.trim().length > 0 ||
+    clearConfluenceToken ||
+    smtpPasswordDraft.trim().length > 0 ||
+    clearSmtpPassword;
 
   const isDirty =
     Boolean(draft && initial) &&
@@ -441,10 +496,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ai: draft.ai,
           exclusions: draft.exclusions,
           sources: draft.sources,
+          confluence: draft.confluence,
+          email: draft.email,
           sla: draft.sla,
           secrets: {
             providerKeys: cleanedProviderKeys,
             clearProviderKeys: clearIds,
+            confluenceToken: confluenceTokenDraft.trim() || undefined,
+            clearConfluenceToken: clearConfluenceToken || undefined,
+            smtpPassword: smtpPasswordDraft.trim() || undefined,
+            clearSmtpPassword: clearSmtpPassword || undefined,
           },
         }),
       });
@@ -456,6 +517,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setDraft(structuredClone(data.settings));
       setProviderKeyDrafts({});
       setClearedProviderKeys({});
+      setConfluenceTokenDraft('');
+      setClearConfluenceToken(false);
+      setSmtpPasswordDraft('');
+      setClearSmtpPassword(false);
       setShowAddProvider(false);
       await onSettingsSaved({
         darkTheme: data.settings?.general?.darkTheme,
@@ -595,6 +660,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'sla', label: 'SLA Thresholds', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
     { id: 'ai', label: 'AI Executive Summary', icon: <Sparkles className="h-3.5 w-3.5" /> },
     { id: 'sources', label: 'Data Sources', icon: <Plug className="h-3.5 w-3.5" /> },
+    { id: 'confluence', label: 'Confluence', icon: <FileCode2 className="h-3.5 w-3.5" /> },
+    { id: 'email', label: 'Email (SMTP)', icon: <Mail className="h-3.5 w-3.5" /> },
     { id: 'exclusions', label: 'Label Filters', icon: <FilterX className="h-3.5 w-3.5" /> },
     { id: 'runs', label: `Manage Runs (${vaultRuns.length})`, icon: <Database className="h-3.5 w-3.5" /> },
     { id: 'general', label: 'General & Paths', icon: <FolderCog className="h-3.5 w-3.5" /> },
@@ -658,9 +725,599 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         />
       )}
 
+      {/* TAB: CONFLUENCE INTEGRATION */}
+      {subTab === 'confluence' && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#F9FAFB]">Confluence Cloud / Data Center Integration</h3>
+                <p className="text-xs text-[#9CA3AF]">
+                  Publish reports as native Confluence sub-pages with status lozenges, tables, chart PNGs, and attachments.
+                </p>
+              </div>
+            </div>
+
+            {/* Quick URL Auto-Fill */}
+            <div className="rounded-md border border-[#06B6D4]/30 bg-[#0B0F19] p-3 space-y-2">
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#22D3EE]">
+                Quick Setup — Paste Your Parent Confluence Page URL
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="url"
+                  value={confluenceUrlPaste}
+                  onChange={(e) => setConfluenceUrlPaste(e.target.value)}
+                  placeholder="https://your-org.atlassian.net/wiki/spaces/~.../pages/360449/Performance+Report"
+                  className="flex-1 min-w-[240px] rounded-md border border-[#1F2937] bg-[#111827] px-3 py-1.5 text-xs text-[#F9FAFB] focus:border-[#06B6D4] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!confluenceUrlPaste.trim() || !draft) return;
+                    const res = await fetch('/api/confluence/parse-url', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ url: confluenceUrlPaste.trim() }),
+                    });
+                    const parsed = await res.json();
+                    if (res.ok && parsed.ok) {
+                      const prev = draft.confluence || {
+                        deploymentType: 'cloud',
+                        authType: 'basic',
+                        baseUrl: '',
+                        email: '',
+                        defaultSpaceKey: '',
+                        defaultParentPageId: '',
+                        attachOfflineHtml: true,
+                        attachExcel: true,
+                        updateIfExists: true,
+                        hasToken: false,
+                        tokenMasked: '',
+                      };
+                      setDraft({
+                        ...draft,
+                        confluence: {
+                          ...prev,
+                          deploymentType: parsed.deploymentType || 'cloud',
+                          baseUrl: parsed.baseUrl || prev.baseUrl,
+                          defaultSpaceKey: parsed.spaceKey || prev.defaultSpaceKey,
+                          defaultParentPageId: parsed.parentPageId || prev.defaultParentPageId,
+                        },
+                      });
+                      setConfluenceTestResult({
+                        ok: true,
+                        message: `Auto-filled Space "${parsed.spaceKey}" and Parent Page ID "${parsed.parentPageId}". Add your Email & API Token below.`,
+                      });
+                    } else {
+                      setConfluenceTestResult({ ok: false, message: parsed.error || 'Could not parse URL.' });
+                    }
+                  }}
+                  className="rounded-md border border-[#06B6D4]/50 bg-[#06B6D4]/15 px-3 py-1.5 text-xs font-medium text-[#22D3EE] hover:bg-[#06B6D4]/25"
+                >
+                  Auto-Fill from URL
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const conf = draft.confluence || {
+                deploymentType: 'cloud' as const,
+                authType: 'basic' as const,
+                baseUrl: '',
+                email: '',
+                defaultSpaceKey: '',
+                defaultParentPageId: '',
+                attachOfflineHtml: true,
+                attachExcel: true,
+                updateIfExists: true,
+                hasToken: false,
+                tokenMasked: '',
+              };
+              const updateConf = (patch: Partial<typeof conf>) =>
+                setDraft({ ...draft, confluence: { ...conf, ...patch } });
+
+              return (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">Deployment Type</label>
+                      <select
+                        value={conf.deploymentType}
+                        onChange={(e) =>
+                          updateConf({
+                            deploymentType: e.target.value === 'datacenter' ? 'datacenter' : 'cloud',
+                            authType: e.target.value === 'cloud' ? 'basic' : conf.authType,
+                          })
+                        }
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      >
+                        <option value="cloud">Confluence Cloud (*.atlassian.net)</option>
+                        <option value="datacenter">Confluence Data Center / Server</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">Base URL</label>
+                      <input
+                        type="url"
+                        value={conf.baseUrl}
+                        onChange={(e) => updateConf({ baseUrl: e.target.value })}
+                        placeholder="https://rodellaude.atlassian.net/wiki"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">
+                        Atlassian Email {conf.deploymentType === 'datacenter' ? '/ Username' : ''}
+                      </label>
+                      <input
+                        type="text"
+                        value={conf.email}
+                        onChange={(e) => updateConf({ email: e.target.value })}
+                        placeholder="you@company.com"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">
+                        API Token / PAT{' '}
+                        {conf.hasToken && !clearConfluenceToken && (
+                          <span className="ml-1 text-[10.5px] text-[#34D399]">(Saved: {conf.tokenMasked})</span>
+                        )}
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="password"
+                          value={confluenceTokenDraft}
+                          onChange={(e) => {
+                            setConfluenceTokenDraft(e.target.value);
+                            setClearConfluenceToken(false);
+                          }}
+                          placeholder={conf.hasToken ? 'Leave blank to keep saved token' : 'Paste Atlassian API Token'}
+                          className="flex-1 rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                        />
+                        {conf.hasToken && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfluenceTokenDraft('');
+                              setClearConfluenceToken(true);
+                            }}
+                            className="rounded-md border border-[#EF4444]/40 px-2.5 py-1 text-[11px] text-[#FCA5A5] hover:bg-[#EF4444]/10"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">Default Space Key</label>
+                      <input
+                        type="text"
+                        value={conf.defaultSpaceKey}
+                        onChange={(e) => updateConf({ defaultSpaceKey: e.target.value })}
+                        placeholder="~712020..."
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs font-mono text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">
+                        Default Parent Page ID (Sub-pages created under this)
+                      </label>
+                      <input
+                        type="text"
+                        value={conf.defaultParentPageId}
+                        onChange={(e) => updateConf({ defaultParentPageId: e.target.value })}
+                        placeholder="360449"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs font-mono text-[#F9FAFB]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-4 pt-1 text-xs text-[#D1D5DB]">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={conf.attachOfflineHtml}
+                        onChange={(e) => updateConf({ attachOfflineHtml: e.target.checked })}
+                      />
+                      Attach Offline HTML by default
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={conf.attachExcel}
+                        onChange={(e) => updateConf({ attachExcel: e.target.checked })}
+                      />
+                      Attach Excel (.xlsx) by default
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={conf.updateIfExists}
+                        onChange={(e) => updateConf({ updateIfExists: e.target.checked })}
+                      />
+                      Update existing sub-page if title matches
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1F2937]">
+                    <button
+                      type="button"
+                      disabled={testingConfluence || !conf.baseUrl.trim()}
+                      onClick={async () => {
+                        setTestingConfluence(true);
+                        setConfluenceTestResult(null);
+                        try {
+                          const r = await fetch('/api/confluence/test', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              deploymentType: conf.deploymentType,
+                              authType: conf.authType,
+                              baseUrl: conf.baseUrl,
+                              email: conf.email,
+                              token: confluenceTokenDraft.trim() || undefined,
+                              spaceKey: conf.defaultSpaceKey,
+                              parentPageId: conf.defaultParentPageId,
+                            }),
+                          });
+                          const d = await r.json();
+                          setConfluenceTestResult({ ok: Boolean(d.ok), message: d.message || 'Done.' });
+                        } catch (err) {
+                          setConfluenceTestResult({
+                            ok: false,
+                            message: err instanceof Error ? err.message : 'Test failed.',
+                          });
+                        } finally {
+                          setTestingConfluence(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#06B6D4]/50 bg-[#06B6D4]/15 px-3 py-1.5 text-xs font-medium text-[#22D3EE] hover:bg-[#06B6D4]/25 disabled:opacity-45"
+                    >
+                      {testingConfluence ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      Test Confluence Connection
+                    </button>
+                    <span className="text-[11px] text-[#9CA3AF]">
+                      Token is stored securely in git-ignored <code className="text-[#D1D5DB]">secrets.yaml</code>
+                    </span>
+                  </div>
+
+                  {confluenceTestResult && (
+                    <div
+                      className={`rounded-md border px-3 py-2 text-xs ${
+                        confluenceTestResult.ok
+                          ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#34D399]'
+                          : 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
+                      }`}
+                    >
+                      {confluenceTestResult.message}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: EMAIL (SMTP) */}
+      {subTab === 'email' && (
+        <div className="space-y-4">
+          <div className="rounded-lg border border-[#1F2937] bg-[#111827] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#F9FAFB]">Email Report Delivery (SMTP)</h3>
+                <p className="text-xs text-[#9CA3AF]">
+                  Configure SMTP for 1-click Direct Email Sending. (Zero-config <code>.eml</code> drafts work even without SMTP.)
+                </p>
+              </div>
+              {(() => {
+                const em = draft.email || {
+                  host: '',
+                  port: 587,
+                  secure: 'starttls' as const,
+                  user: '',
+                  from: '',
+                  defaultTo: '',
+                  defaultCc: '',
+                  attachOfflineHtml: true,
+                  attachExcel: true,
+                  hasPassword: false,
+                  passwordMasked: '',
+                };
+                const applyPreset = (host: string, port: number, secure: 'starttls' | 'ssl') =>
+                  setDraft({ ...draft, email: { ...em, host, port, secure } });
+                return (
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyPreset('smtp.office365.com', 587, 'starttls')}
+                      className="rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1 text-[11px] text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+                    >
+                      Microsoft 365 / Outlook
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyPreset('smtp.gmail.com', 587, 'starttls')}
+                      className="rounded border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1 text-[11px] text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+                    >
+                      Gmail (App Password)
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {(() => {
+              const em = draft.email || {
+                host: '',
+                port: 587,
+                secure: 'starttls' as const,
+                user: '',
+                from: '',
+                defaultTo: '',
+                defaultCc: '',
+                attachOfflineHtml: true,
+                attachExcel: true,
+                hasPassword: false,
+                passwordMasked: '',
+              };
+              const updateEm = (patch: Partial<typeof em>) => setDraft({ ...draft, email: { ...em, ...patch } });
+
+              return (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">SMTP Host</label>
+                      <input
+                        type="text"
+                        value={em.host}
+                        onChange={(e) => updateEm({ host: e.target.value })}
+                        placeholder="smtp.office365.com or smtp.gmail.com"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">Port &amp; Security</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="number"
+                          value={em.port}
+                          onChange={(e) => updateEm({ port: Number(e.target.value) || 587 })}
+                          className="w-20 rounded-md border border-[#1F2937] bg-[#0B0F19] px-2.5 py-1.5 text-xs text-[#F9FAFB]"
+                        />
+                        <select
+                          value={em.secure}
+                          onChange={(e) => updateEm({ secure: e.target.value as 'starttls' | 'ssl' | 'none' })}
+                          className="flex-1 rounded-md border border-[#1F2937] bg-[#0B0F19] px-2 py-1.5 text-xs text-[#F9FAFB]"
+                        >
+                          <option value="starttls">STARTTLS (587)</option>
+                          <option value="ssl">SSL/TLS (465)</option>
+                          <option value="none">Plain (25)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">SMTP Username</label>
+                      <input
+                        type="text"
+                        value={em.user}
+                        onChange={(e) => updateEm({ user: e.target.value })}
+                        placeholder="you@company.com"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">
+                        SMTP Password / App Password{' '}
+                        {em.hasPassword && !clearSmtpPassword && (
+                          <span className="ml-1 text-[10.5px] text-[#34D399]">(Saved: {em.passwordMasked})</span>
+                        )}
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="password"
+                          value={smtpPasswordDraft}
+                          onChange={(e) => {
+                            setSmtpPasswordDraft(e.target.value);
+                            setClearSmtpPassword(false);
+                          }}
+                          placeholder={em.hasPassword ? 'Leave blank to keep saved password' : 'Enter SMTP / App Password'}
+                          className="flex-1 rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                        />
+                        {em.hasPassword && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSmtpPasswordDraft('');
+                              setClearSmtpPassword(true);
+                            }}
+                            className="rounded-md border border-[#EF4444]/40 px-2.5 py-1 text-[11px] text-[#FCA5A5] hover:bg-[#EF4444]/10"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      {em.host.toLowerCase().includes('gmail') && (
+                        <p className="mt-1 text-[10.5px] text-[#9CA3AF]">
+                          Gmail requires a 16-char{' '}
+                          <a
+                            href="https://myaccount.google.com/apppasswords"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[#22D3EE] underline"
+                          >
+                            Google App Password
+                          </a>{' '}
+                          (2-Step Verification must be enabled).
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">From Address</label>
+                      <input
+                        type="text"
+                        value={em.from}
+                        onChange={(e) => updateEm({ from: e.target.value })}
+                        placeholder="Perf-Delta <you@company.com>"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">Default Recipients (To)</label>
+                      <input
+                        type="text"
+                        value={em.defaultTo}
+                        onChange={(e) => updateEm({ defaultTo: e.target.value })}
+                        placeholder="team@company.com, lead@company.com"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-xs font-medium text-[#D1D5DB]">Default CC</label>
+                      <input
+                        type="text"
+                        value={em.defaultCc}
+                        onChange={(e) => updateEm({ defaultCc: e.target.value })}
+                        placeholder="Optional default CC recipients"
+                        className="w-full rounded-md border border-[#1F2937] bg-[#0B0F19] px-3 py-1.5 text-xs text-[#F9FAFB]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-4 pt-1 text-xs text-[#D1D5DB]">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={em.attachExcel}
+                        onChange={(e) => updateEm({ attachExcel: e.target.checked })}
+                      />
+                      Attach Excel (.xlsx) by default
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={em.attachOfflineHtml}
+                        onChange={(e) => updateEm({ attachOfflineHtml: e.target.checked })}
+                      />
+                      Attach Offline HTML by default
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1F2937]">
+                    <button
+                      type="button"
+                      disabled={testingEmail || !em.host.trim()}
+                      onClick={async () => {
+                        setTestingEmail(true);
+                        setEmailTestResult(null);
+                        try {
+                          const r = await fetch('/api/email/test', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              host: em.host,
+                              port: em.port,
+                              secure: em.secure,
+                              user: em.user,
+                              from: em.from,
+                              password: smtpPasswordDraft || undefined,
+                            }),
+                          });
+                          const d = await r.json();
+                          setEmailTestResult({ ok: Boolean(d.ok), message: d.message || 'Done.' });
+                        } catch (err) {
+                          setEmailTestResult({
+                            ok: false,
+                            message: err instanceof Error ? err.message : 'SMTP test failed.',
+                          });
+                        } finally {
+                          setTestingEmail(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#06B6D4]/50 bg-[#06B6D4]/15 px-3 py-1.5 text-xs font-medium text-[#22D3EE] hover:bg-[#06B6D4]/25 disabled:opacity-45"
+                    >
+                      {testingEmail ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      Test SMTP Connection
+                    </button>
+                    <span className="text-[11px] text-[#9CA3AF]">
+                      Password is stored securely in git-ignored <code className="text-[#D1D5DB]">secrets.yaml</code>
+                    </span>
+                  </div>
+
+                  {emailTestResult && (
+                    <div
+                      className={`rounded-md border px-3 py-2 text-xs ${
+                        emailTestResult.ok
+                          ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#34D399]'
+                          : 'border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]'
+                      }`}
+                    >
+                      {emailTestResult.message}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: SLA THRESHOLDS */}
       {subTab === 'sla' && (
         <div className="space-y-4">
+          {/* Cached AI Summaries Notice & Clear Action */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1F2937] bg-[#111827] px-4 py-2.5">
+            <div className="text-xs text-[#D1D5DB]">
+              <span className="font-semibold text-[#F9FAFB]">Rule-Based SLA Verdicts</span> recalculate live on Save.
+              {savedAiCount > 0 ? (
+                <span className="ml-1.5 text-[#9CA3AF]">
+                  ({savedAiCount} cached AI {savedAiCount === 1 ? 'summary' : 'summaries'} in DuckDB may still reflect previous SLA rules.)
+                </span>
+              ) : (
+                <span className="ml-1.5 text-[#9CA3AF]">(0 cached AI summaries in DuckDB.)</span>
+              )}
+            </div>
+            {savedAiCount > 0 && (
+              <button
+                type="button"
+                disabled={clearingAiCache}
+                onClick={async () => {
+                  setClearingAiCache(true);
+                  try {
+                    const r = await fetch('/api/ai-summary/all', { method: 'DELETE' });
+                    const d = await r.json();
+                    if (r.ok && d.ok) {
+                      setSavedAiCount(0);
+                      setSavedBanner(
+                        `Cleared ${d.deleted ?? savedAiCount} cached AI summaries. All runs now show live Rule-Based SLA results.`
+                      );
+                      window.setTimeout(() => setSavedBanner(null), 4000);
+                    }
+                  } finally {
+                    setClearingAiCache(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-3 py-1 text-[11px] font-semibold text-[#FCD34D] hover:bg-[#F59E0B]/25 disabled:opacity-50"
+              >
+                {clearingAiCache ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+                Clear Saved AI Summaries
+              </button>
+            )}
+          </div>
+
           {/* Governance Toggle */}
           <div className="flex items-center justify-between rounded-lg border border-[#1F2937] bg-[#111827] px-4 py-3">
             <div>

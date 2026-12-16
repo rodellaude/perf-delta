@@ -44,6 +44,15 @@ import {
   sanitizeAiSummaryText,
   sanitizeProviderId,
 } from './aiProviders.js';
+import {
+  parseConfluenceUrl,
+  publishConfluencePage,
+  testConfluenceConnection,
+} from './confluenceClient.js';
+import {
+  sendPerfDeltaEmail,
+  testSmtpConnection,
+} from './emailClient.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -6098,6 +6107,56 @@ async function saveAiSummaryToDb(payload) {
   }
 }
 
+app.get('/api/ai-summary/stats', requireAdmin, async (_req, res) => {
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.json({ ok: true, count: 0 });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath, { access_mode: 'READ_ONLY' });
+    conn = await instance.connect();
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    if (!tbls.includes('ai_summaries')) {
+      return res.json({ ok: true, count: 0 });
+    }
+    const rows = await queryAll(conn, 'SELECT COUNT(*) AS cnt FROM ai_summaries');
+    return res.json({ ok: true, count: toNum(rows[0]?.cnt, 0) });
+  } catch (err) {
+    return res.json({ ok: false, count: 0, error: err?.message });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
+app.delete('/api/ai-summary/all', requireAdmin, async (_req, res) => {
+  const { dbPath } = loadConfig();
+  if (!DuckDBInstance || !fs.existsSync(dbPath)) {
+    return res.json({ ok: true, deleted: 0 });
+  }
+  let instance = null;
+  let conn = null;
+  try {
+    instance = await DuckDBInstance.create(dbPath);
+    conn = await instance.connect();
+    const tbls = (await queryAll(conn, 'SHOW TABLES')).map((r) => String(r.name));
+    let deleted = 0;
+    if (tbls.includes('ai_summaries')) {
+      const cntRows = await queryAll(conn, 'SELECT COUNT(*) AS cnt FROM ai_summaries');
+      deleted = toNum(cntRows[0]?.cnt, 0);
+      await conn.run('DELETE FROM ai_summaries');
+    }
+    return res.json({ ok: true, deleted });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to clear saved AI summaries.' });
+  } finally {
+    if (conn) conn.closeSync();
+    if (instance) instance.closeSync();
+  }
+});
+
 app.get('/api/ai-summary', async (req, res) => {
   try {
     const scopeKey = String(req.query.scopeKey || '').trim();
@@ -6450,8 +6509,8 @@ app.post('/api/ai-summary', requireAdmin, async (req, res) => {
 function maskSecret(val) {
   const s = String(val || '').trim();
   if (!s) return '';
-  if (s.length <= 8) return '••••••••';
-  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+  if (s.length <= 16) return '••••••••';
+  return `••••${s.slice(-2)}`;
 }
 
 function atomicWriteYaml(filePath, data, headerComment = '') {
@@ -6549,6 +6608,40 @@ function buildSettingsPayload() {
       profiles: Object.values(mergeToolProfiles(cfg)),
       canonicalFields: CANONICAL_MAPPING_FIELDS,
     },
+    confluence: (() => {
+      const c = cfg?.confluence && typeof cfg.confluence === 'object' ? cfg.confluence : {};
+      const cToken = String(sec?.confluence_token || process.env.PERF_DELTA_CONFLUENCE_TOKEN || '').trim();
+      return {
+        deploymentType: c.deploymentType === 'datacenter' ? 'datacenter' : 'cloud',
+        authType: c.authType === 'pat' ? 'pat' : 'basic',
+        baseUrl: String(c.baseUrl || ''),
+        email: String(c.email || ''),
+        defaultSpaceKey: String(c.defaultSpaceKey || ''),
+        defaultParentPageId: String(c.defaultParentPageId || ''),
+        attachOfflineHtml: c.attachOfflineHtml !== false,
+        attachExcel: c.attachExcel !== false,
+        updateIfExists: c.updateIfExists !== false,
+        hasToken: Boolean(cToken),
+        tokenMasked: maskSecret(cToken),
+      };
+    })(),
+    email: (() => {
+      const em = cfg?.email && typeof cfg.email === 'object' ? cfg.email : {};
+      const smtpPass = String(sec?.smtp_password || process.env.PERF_DELTA_SMTP_PASSWORD || '').trim();
+      return {
+        host: String(em.host || ''),
+        port: Number(em.port) || 587,
+        secure: ['ssl', 'none'].includes(em.secure) ? em.secure : 'starttls',
+        user: String(em.user || ''),
+        from: String(em.from || ''),
+        defaultTo: String(em.defaultTo || ''),
+        defaultCc: String(em.defaultCc || ''),
+        attachOfflineHtml: em.attachOfflineHtml === true,
+        attachExcel: em.attachExcel !== false,
+        hasPassword: Boolean(smtpPass),
+        passwordMasked: smtpPass ? '••••••••' : '',
+      };
+    })(),
     sla: {
       showOverallStatus: slaCfg?.show_overall_status !== false,
       responseTime: {
@@ -6754,6 +6847,38 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       }
     }
 
+    if (body.confluence && typeof body.confluence === 'object') {
+      const c = body.confluence;
+      const prev = cfg.confluence && typeof cfg.confluence === 'object' ? cfg.confluence : {};
+      cfg.confluence = {
+        deploymentType: c.deploymentType === 'datacenter' ? 'datacenter' : 'cloud',
+        authType: c.authType === 'pat' ? 'pat' : 'basic',
+        baseUrl: String(c.baseUrl ?? prev.baseUrl ?? '').trim().replace(/\/+$/, ''),
+        email: String(c.email ?? prev.email ?? '').trim(),
+        defaultSpaceKey: String(c.defaultSpaceKey ?? prev.defaultSpaceKey ?? '').trim(),
+        defaultParentPageId: String(c.defaultParentPageId ?? prev.defaultParentPageId ?? '').trim(),
+        attachOfflineHtml: c.attachOfflineHtml !== undefined ? Boolean(c.attachOfflineHtml) : prev.attachOfflineHtml !== false,
+        attachExcel: c.attachExcel !== undefined ? Boolean(c.attachExcel) : prev.attachExcel !== false,
+        updateIfExists: c.updateIfExists !== undefined ? Boolean(c.updateIfExists) : prev.updateIfExists !== false,
+      };
+    }
+
+    if (body.email && typeof body.email === 'object') {
+      const em = body.email;
+      const prev = cfg.email && typeof cfg.email === 'object' ? cfg.email : {};
+      cfg.email = {
+        host: String(em.host ?? prev.host ?? '').trim(),
+        port: Math.min(65535, Math.max(1, Number(em.port ?? prev.port) || 587)),
+        secure: ['ssl', 'none', 'starttls'].includes(em.secure) ? em.secure : prev.secure || 'starttls',
+        user: String(em.user ?? prev.user ?? '').trim(),
+        from: String(em.from ?? prev.from ?? '').trim(),
+        defaultTo: String(em.defaultTo ?? prev.defaultTo ?? '').trim(),
+        defaultCc: String(em.defaultCc ?? prev.defaultCc ?? '').trim(),
+        attachOfflineHtml: em.attachOfflineHtml !== undefined ? Boolean(em.attachOfflineHtml) : Boolean(prev.attachOfflineHtml),
+        attachExcel: em.attachExcel !== undefined ? Boolean(em.attachExcel) : prev.attachExcel !== false,
+      };
+    }
+
     atomicWriteYaml(
       cfgPath,
       cfg,
@@ -6881,6 +7006,26 @@ app.put('/api/settings', requireAdmin, (req, res) => {
 
       if (Object.keys(sec.ai_provider_keys).length === 0) {
         delete sec.ai_provider_keys;
+      }
+
+      if (body.secrets.clearConfluenceToken) {
+        if (sec.confluence_token !== undefined) {
+          delete sec.confluence_token;
+          secDirty = true;
+        }
+      } else if (typeof body.secrets.confluenceToken === 'string' && body.secrets.confluenceToken.trim()) {
+        sec.confluence_token = body.secrets.confluenceToken.trim();
+        secDirty = true;
+      }
+
+      if (body.secrets.clearSmtpPassword) {
+        if (sec.smtp_password !== undefined) {
+          delete sec.smtp_password;
+          secDirty = true;
+        }
+      } else if (typeof body.secrets.smtpPassword === 'string' && body.secrets.smtpPassword.trim()) {
+        sec.smtp_password = body.secrets.smtpPassword.trim();
+        secDirty = true;
       }
 
       if (secDirty) {
@@ -7034,6 +7179,172 @@ app.post('/api/settings/test-ai', requireAdmin, async (req, res) => {
       latencyMs: Date.now() - started,
       message: err?.message || 'Connection test failed.',
     });
+  }
+});
+
+// ============================================================
+// CONFLUENCE CLOUD / DATA CENTER INTEGRATION (Admin-only)
+// ============================================================
+
+function loadSettingsFiles() {
+  const cfgPath = path.join(PROJECT_ROOT, 'config.yaml');
+  const cfg = fs.existsSync(cfgPath) ? yaml.load(fs.readFileSync(cfgPath, 'utf8')) || {} : {};
+  const secPath = path.join(PROJECT_ROOT, 'secrets.yaml');
+  const sec = fs.existsSync(secPath) ? yaml.load(fs.readFileSync(secPath, 'utf8')) || {} : {};
+  return { cfg, sec };
+}
+
+app.post('/api/confluence/parse-url', requireAdmin, (req, res) => {
+  const parsed = parseConfluenceUrl(req.body?.url || '');
+  if (!parsed) {
+    return res.status(400).json({ ok: false, error: 'Could not parse a valid Confluence URL.' });
+  }
+  return res.json({ ok: true, ...parsed });
+});
+
+app.post('/api/confluence/test', requireAdmin, async (req, res) => {
+  const started = Date.now();
+  try {
+    const { cfg, sec } = loadSettingsFiles();
+    const saved = cfg?.confluence && typeof cfg.confluence === 'object' ? cfg.confluence : {};
+    const body = req.body || {};
+
+    const deploymentType = body.deploymentType === 'datacenter' ? 'datacenter' : saved.deploymentType === 'datacenter' ? 'datacenter' : 'cloud';
+    const authType = body.authType === 'pat' ? 'pat' : body.authType === 'basic' ? 'basic' : saved.authType === 'pat' ? 'pat' : 'basic';
+    const baseUrl = String(body.baseUrl || saved.baseUrl || '').trim();
+    const email = String(body.email ?? saved.email ?? '').trim();
+    const spaceKey = String(body.spaceKey ?? saved.defaultSpaceKey ?? '').trim();
+    const parentPageId = String(body.parentPageId ?? saved.defaultParentPageId ?? '').trim();
+    const explicitToken = typeof body.token === 'string' ? body.token.trim() : '';
+    const token = explicitToken || String(sec?.confluence_token || process.env.PERF_DELTA_CONFLUENCE_TOKEN || '').trim();
+
+    const result = await testConfluenceConnection({
+      baseUrl,
+      deploymentType,
+      authType,
+      email,
+      token,
+      spaceKey,
+      parentPageId,
+    });
+    return res.json({ ...result, latencyMs: Date.now() - started });
+  } catch (err) {
+    return res.json({
+      ok: false,
+      latencyMs: Date.now() - started,
+      message: err?.message || 'Confluence connection test failed.',
+    });
+  }
+});
+
+app.post('/api/confluence/publish', requireAdmin, express.json({ limit: '15mb' }), async (req, res) => {
+  try {
+    const { cfg, sec } = loadSettingsFiles();
+    const saved = cfg?.confluence && typeof cfg.confluence === 'object' ? cfg.confluence : {};
+    const body = req.body || {};
+
+    const deploymentType = body.deploymentType === 'datacenter' ? 'datacenter' : saved.deploymentType === 'datacenter' ? 'datacenter' : 'cloud';
+    const authType = body.authType === 'pat' ? 'pat' : body.authType === 'basic' ? 'basic' : saved.authType === 'pat' ? 'pat' : 'basic';
+    const baseUrl = String(body.baseUrl || saved.baseUrl || '').trim();
+    const email = String(body.email ?? saved.email ?? '').trim();
+    const spaceKey = String(body.spaceKey ?? saved.defaultSpaceKey ?? '').trim();
+    const parentPageId = String(body.parentPageId ?? saved.defaultParentPageId ?? '').trim();
+    const existingPageId = String(body.existingPageId || '').trim();
+    const updateIfExists = body.updateIfExists !== undefined ? Boolean(body.updateIfExists) : saved.updateIfExists !== false;
+    const token = String(sec?.confluence_token || process.env.PERF_DELTA_CONFLUENCE_TOKEN || '').trim();
+
+    if (!token) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Confluence API token is not configured. Add it in Settings → Confluence.',
+      });
+    }
+
+    const result = await publishConfluencePage({
+      baseUrl,
+      deploymentType,
+      authType,
+      email,
+      token,
+      spaceKey,
+      parentPageId,
+      existingPageId,
+      updateIfExists,
+      title: String(body.title || '').trim(),
+      storageXhtml: String(body.storageXhtml || ''),
+      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+    });
+    return res.json(result);
+  } catch (err) {
+    console.error('[dashboard-api] Confluence publish failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to publish to Confluence.' });
+  }
+});
+
+// ============================================================
+// EMAIL REPORT DELIVERY (SMTP, Admin-only)
+// ============================================================
+
+app.post('/api/email/test', requireAdmin, async (req, res) => {
+  const started = Date.now();
+  try {
+    const { cfg, sec } = loadSettingsFiles();
+    const saved = cfg?.email && typeof cfg.email === 'object' ? cfg.email : {};
+    const body = req.body || {};
+
+    const host = String(body.host ?? saved.host ?? '').trim();
+    const port = Number(body.port ?? saved.port) || 587;
+    const secure = ['ssl', 'none', 'starttls'].includes(body.secure) ? body.secure : saved.secure || 'starttls';
+    const user = String(body.user ?? saved.user ?? '').trim();
+    const from = String(body.from ?? saved.from ?? user ?? '').trim();
+    const explicitPass = typeof body.password === 'string' ? body.password : '';
+    const pass = explicitPass || String(sec?.smtp_password || process.env.PERF_DELTA_SMTP_PASSWORD || '').trim();
+
+    const result = await testSmtpConnection({ host, port, secure, user, pass, from });
+    return res.json({ ...result, latencyMs: Date.now() - started });
+  } catch (err) {
+    return res.json({
+      ok: false,
+      latencyMs: Date.now() - started,
+      message: err?.message || 'SMTP connection test failed.',
+    });
+  }
+});
+
+app.post('/api/email/send', requireAdmin, express.json({ limit: '15mb' }), async (req, res) => {
+  try {
+    const { cfg, sec } = loadSettingsFiles();
+    const saved = cfg?.email && typeof cfg.email === 'object' ? cfg.email : {};
+    const body = req.body || {};
+
+    const host = String(saved.host || '').trim();
+    const port = Number(saved.port) || 587;
+    const secure = ['ssl', 'none', 'starttls'].includes(saved.secure) ? saved.secure : 'starttls';
+    const user = String(saved.user || '').trim();
+    const from = String(saved.from || user || '').trim();
+    const pass = String(sec?.smtp_password || process.env.PERF_DELTA_SMTP_PASSWORD || '').trim();
+
+    if (!host) {
+      return res.status(400).json({
+        ok: false,
+        error: 'SMTP server is not configured. Configure it in Settings → Email (SMTP).',
+      });
+    }
+
+    const result = await sendPerfDeltaEmail({
+      smtp: { host, port, secure, user, pass, from },
+      to: String(body.to ?? saved.defaultTo ?? '').trim(),
+      cc: String(body.cc ?? saved.defaultCc ?? '').trim(),
+      subject: String(body.subject || '').trim(),
+      htmlBody: String(body.htmlBody || ''),
+      textBody: String(body.textBody || ''),
+      attachments: Array.isArray(body.attachments) ? body.attachments : [],
+    });
+
+    return res.json(result);
+  } catch (err) {
+    console.error('[dashboard-api] Email send failed:', err.message);
+    return res.status(500).json({ ok: false, error: err?.message || 'Failed to send email.' });
   }
 });
 

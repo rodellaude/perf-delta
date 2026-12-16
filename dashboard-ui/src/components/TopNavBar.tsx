@@ -16,6 +16,7 @@ import {
   GitCompare,
   LogIn,
   LogOut,
+  Mail,
   Moon,
   Share2,
   ShieldCheck,
@@ -38,6 +39,8 @@ interface TopNavBarProps {
   onChangeBaselineRunIds: (runIds: string[]) => void;
   onShareLink: () => Promise<boolean> | boolean;
   onExportHtml: () => void;
+  onOpenConfluence: () => void;
+  onOpenEmail: () => void;
   onExportReport: () => void;
   vaultCount: number;
   theme: 'dark' | 'light';
@@ -67,6 +70,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   onChangeBaselineRunIds,
   onShareLink,
   onExportHtml,
+  onOpenConfluence,
+  onOpenEmail,
   onExportReport,
   vaultCount,
   theme,
@@ -384,6 +389,28 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
               </button>
             </>
           )}
+
+          {/* Export / Publish to Confluence */}
+          <button
+            type="button"
+            onClick={onOpenConfluence}
+            className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] whitespace-nowrap transition-colors"
+            title="Publish to Confluence or Copy for Confluence"
+          >
+            <FileCode2 className="h-3 w-3 text-[#22D3EE]" />
+            <span>Confluence</span>
+          </button>
+
+          {/* Send / Export Email Report */}
+          <button
+            type="button"
+            onClick={onOpenEmail}
+            className="no-print inline-flex shrink-0 items-center gap-1 rounded border border-[#1F2937] bg-[#111827] px-2 py-1 text-[11px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] whitespace-nowrap transition-colors"
+            title="Send Email Report (SMTP) or Download .eml Draft for Outlook"
+          >
+            <Mail className="h-3 w-3 text-[#22D3EE]" />
+            <span>Email</span>
+          </button>
 
           {/* Export JSON */}
           <button

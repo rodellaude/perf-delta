@@ -31,20 +31,37 @@ function loadSvgImage(svg: SVGSVGElement, w: number, h: number): Promise<HTMLIma
   });
 }
 
-export async function copyChartContainerAsPng(
+export async function renderChartContainerToPngBlob(
   container: HTMLElement | null,
   title: string,
   theme: 'dark' | 'light' = 'dark'
-): Promise<'copied' | 'downloaded' | 'failed'> {
-  if (!container) return 'failed';
+): Promise<Blob | null> {
+  if (!container) return null;
   const surfaces = Array.from(container.querySelectorAll('svg.recharts-surface')) as SVGSVGElement[];
   const svgs =
     surfaces.length > 0
       ? surfaces
       : ([container.querySelector('svg')].filter(Boolean) as SVGSVGElement[]);
-  if (svgs.length === 0) return 'failed';
+  if (svgs.length === 0) return null;
 
-  const padTop = 36;
+  interface ChartLegendItem {
+    label: string;
+    color: string;
+    dashed?: boolean;
+  }
+  let legendItems: ChartLegendItem[] = [];
+  const rawLegend = container.getAttribute('data-chart-legend');
+  if (rawLegend) {
+    try {
+      const parsed = JSON.parse(rawLegend);
+      if (Array.isArray(parsed)) legendItems = parsed.filter((x) => x && x.label && x.color);
+    } catch {
+      legendItems = [];
+    }
+  }
+
+  const legendH = legendItems.length > 0 ? 20 : 0;
+  const padTop = 36 + legendH;
   const padX = 14;
   const padBottom = 14;
   const scale = 2;
@@ -88,7 +105,7 @@ export async function copyChartContainerAsPng(
   // Load all SVG bitmaps in parallel
   const allFlat = visualRows.flatMap((r) => r.items);
   const loadedImages = await Promise.all(allFlat.map((it) => loadSvgImage(it.svg, it.w, it.h)));
-  if (loadedImages.every((im) => !im)) return 'failed';
+  if (loadedImages.every((im) => !im)) return null;
   const imgMap = new Map<SVGSVGElement, HTMLImageElement | null>();
   allFlat.forEach((it, i) => imgMap.set(it.svg, loadedImages[i]));
 
@@ -116,7 +133,7 @@ export async function copyChartContainerAsPng(
   canvas.width = canvasW * scale;
   canvas.height = canvasH * scale;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return 'failed';
+  if (!ctx) return null;
 
   ctx.scale(scale, scale);
   ctx.fillStyle = theme === 'light' ? '#FFFFFF' : '#0B0F19';
@@ -125,6 +142,35 @@ export async function copyChartContainerAsPng(
   ctx.fillStyle = theme === 'light' ? '#0F172A' : '#F9FAFB';
   ctx.font = 'bold 12px Inter, system-ui, sans-serif';
   ctx.fillText(title, padX, 22);
+
+  if (legendItems.length > 0) {
+    let lx = padX;
+    const ly = 37;
+    ctx.font = '10.5px Inter, system-ui, sans-serif';
+    for (const item of legendItems) {
+      ctx.save();
+      ctx.strokeStyle = item.color;
+      ctx.fillStyle = item.color;
+      if (item.dashed) {
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly - 3);
+        ctx.lineTo(lx + 14, ly - 3);
+        ctx.stroke();
+        lx += 18;
+      } else {
+        ctx.beginPath();
+        ctx.arc(lx + 4, ly - 3, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        lx += 12;
+      }
+      ctx.restore();
+      ctx.fillStyle = theme === 'light' ? '#334155' : '#D1D5DB';
+      ctx.fillText(item.label, lx, ly);
+      lx += ctx.measureText(item.label).width + 14;
+    }
+  }
 
   let cursorY = padTop;
   rowMetrics.forEach((rm, rowIdx) => {
@@ -172,29 +218,36 @@ export async function copyChartContainerAsPng(
   });
 
   return new Promise((resolve) => {
-    canvas.toBlob(async (pngBlob) => {
-      if (!pngBlob) {
-        resolve('failed');
-        return;
-      }
-      if (navigator.clipboard && 'ClipboardItem' in window) {
-        try {
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
-          resolve('copied');
-          return;
-        } catch {
-          // Fall back to download
-        }
-      }
-      const dlUrl = URL.createObjectURL(pngBlob);
-      const a = document.createElement('a');
-      a.href = dlUrl;
-      a.download = `${title.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '').toLowerCase()}.png`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
-      resolve('downloaded');
+    canvas.toBlob((pngBlob) => {
+      resolve(pngBlob || null);
     }, 'image/png');
   });
+}
+
+export async function copyChartContainerAsPng(
+  container: HTMLElement | null,
+  title: string,
+  theme: 'dark' | 'light' = 'dark'
+): Promise<'copied' | 'downloaded' | 'failed'> {
+  const pngBlob = await renderChartContainerToPngBlob(container, title, theme);
+  if (!pngBlob) return 'failed';
+
+  if (navigator.clipboard && 'ClipboardItem' in window) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      return 'copied';
+    } catch {
+      // Fall back to download
+    }
+  }
+
+  const dlUrl = URL.createObjectURL(pngBlob);
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = `${title.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '').toLowerCase()}.png`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+  return 'downloaded';
 }

@@ -9,6 +9,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -22,6 +23,7 @@ import {
   Save,
   Send,
   Sparkles,
+  Trash2,
   TrendingDown,
   TrendingUp,
   Wand2,
@@ -147,7 +149,48 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
   }, [scopeKey]);
 
   const cachedAi = aiCacheRef.current.get(scopeKey) ?? null;
-  const activeAi = !preferDeterministic ? cachedAi : null;
+  const effectivePreferDeterministic = isAdmin && !offlineMode ? preferDeterministic : false;
+  const activeAi = !effectivePreferDeterministic ? cachedAi : null;
+
+  useEffect(() => {
+    if (!isAdmin && preferDeterministic) {
+      setPreferDeterministic(false);
+    }
+  }, [isAdmin, preferDeterministic]);
+
+  const aiSlaMismatch = (() => {
+    if (!activeAi || !activeAi.paragraphs || activeAi.paragraphs.length === 0) return null;
+    const p1 = activeAi.paragraphs[0] || '';
+    const m =
+      p1.match(/\*\*(PASS(?:ED)?|FAIL(?:ED)?|INFO)\*\*/i) ||
+      p1.match(/\b(PASS(?:ED)?|FAIL(?:ED)?|INFO)\s+SLA\b/i) ||
+      p1.match(/\bSLA\s+(?:verdict|status)\s+(?:is\s+)?(PASS(?:ED)?|FAIL(?:ED)?|INFO)\b/i);
+    if (!m) return null;
+    const rawTok = m[1].toUpperCase();
+    const aiStatus: 'PASS' | 'FAIL' | 'INFO' = rawTok.startsWith('PASS')
+      ? 'PASS'
+      : rawTok.startsWith('FAIL')
+      ? 'FAIL'
+      : 'INFO';
+    if (aiStatus === summary.overallStatus) return null;
+    return { aiStatus, liveStatus: summary.overallStatus };
+  })();
+
+  const handleClearSavedAi = async () => {
+    if (!isAdmin || offlineMode) return;
+    setAiError(null);
+    try {
+      const resp = await fetch(`/api/ai-summary?scopeKey=${encodeURIComponent(scopeKey)}`, {
+        method: 'DELETE',
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      aiCacheRef.current.delete(scopeKey);
+      setPreferDeterministic(false);
+      setCacheTick((t) => t + 1);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Failed to clear saved AI summary.');
+    }
+  };
 
   useEffect(() => {
     onActiveAiChange?.(activeAi);
@@ -717,26 +760,38 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
               {activeAi ? (
                 <>
                   {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => handleGenerateAi(true)}
-                      disabled={loadingAi}
-                      className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 disabled:opacity-60 transition-colors"
-                      title="Regenerate and save a fresh AI summary to DuckDB"
-                    >
-                      {loadingAi ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                      Regenerate
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateAi(true)}
+                        disabled={loadingAi}
+                        className="inline-flex items-center gap-1 rounded border border-[#6366F1]/40 bg-[#6366F1]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#A5B4FC] hover:bg-[#6366F1]/25 disabled:opacity-60 transition-colors"
+                        title="Regenerate and save a fresh AI summary to DuckDB"
+                      >
+                        {loadingAi ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                        Regenerate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearSavedAi}
+                        disabled={loadingAi}
+                        className="inline-flex items-center gap-1 rounded border border-[#EF4444]/35 bg-[#EF4444]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20 disabled:opacity-60 transition-colors"
+                        title="Delete saved AI summary from DuckDB and revert all viewers to live Rule-Based"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Clear Saved AI
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreferDeterministic(true)}
+                        className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10.5px] font-medium text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB] transition-colors"
+                      >
+                        Use Rule-based
+                      </button>
+                    </>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setPreferDeterministic(true)}
-                    className="inline-flex items-center gap-1 rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10.5px] font-medium text-[#9CA3AF] hover:border-[#374151] hover:text-[#F9FAFB] transition-colors"
-                  >
-                    Use Rule-based
-                  </button>
                 </>
-              ) : cachedAi ? (
+              ) : cachedAi && isAdmin ? (
                 <button
                   type="button"
                   onClick={() => setPreferDeterministic(false)}
@@ -822,6 +877,33 @@ export const ExecutiveSummaryBanner: React.FC<ExecutiveSummaryBannerProps> = ({
         <div className="grid grid-cols-1 gap-3 p-3.5 lg:grid-cols-12">
           {/* Narrative + Apdex Bar */}
           <div className="space-y-2.5 lg:col-span-7">
+            {isAdmin && !offlineMode && activeAi && aiSlaMismatch && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FCD34D]">
+                <span className="flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                  Saved AI summary reflects <strong>{aiSlaMismatch.aiStatus}</strong>, while live SLA rules evaluate to{' '}
+                  <strong>{aiSlaMismatch.liveStatus}</strong>.
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateAi(true)}
+                    disabled={loadingAi}
+                    className="rounded border border-[#F59E0B]/50 bg-[#F59E0B]/20 px-2 py-0.5 text-[10.5px] font-semibold text-[#FDE68A] hover:bg-[#F59E0B]/30 disabled:opacity-50"
+                  >
+                    {loadingAi ? 'Regenerating...' : 'Regenerate AI'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearSavedAi}
+                    disabled={loadingAi}
+                    className="rounded border border-[#1F2937] bg-[#0B0F19] px-2 py-0.5 text-[10.5px] font-medium text-[#D1D5DB] hover:border-[#06B6D4]/50 hover:text-[#22D3EE]"
+                  >
+                    Use Live Rule-Based
+                  </button>
+                </span>
+              </div>
+            )}
             {aiError && (
               <div className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FBBF24]">
                 {aiError}

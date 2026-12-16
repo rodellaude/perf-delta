@@ -15,11 +15,33 @@ ai_summary_enabled: "false"
 ai_provider: amplify
 ai_providers:
   gemini:
+    name: Google Gemini
+    format: gemini
     url: https://generativelanguage.googleapis.com/v1beta/models
     model_id: gemini-2.5-flash
+    auth_type: x-goog-api-key
+    auth_header: x-goog-api-key
   amplify:
+    name: Planit Amplify
+    format: amplify
     url: https://amplify.planittesting.com/external/api/completion
     model_id: 19b89d52-23cf-463d-a5bb-c2896a0f8661
+    auth_type: token
+    auth_header: token
+  openai:
+    name: OpenAI
+    format: openai-compatible
+    url: https://api.openai.com/v1/chat/completions
+    model_id: gpt-4o-mini
+    auth_type: bearer
+    auth_header: Authorization
+  anthropic:
+    name: Anthropic Claude
+    format: anthropic
+    url: https://api.anthropic.com/v1/messages
+    model_id: claude-sonnet-4-20250514
+    auth_type: x-api-key
+    auth_header: x-api-key
 ai_url: https://amplify.planittesting.com/external/api/completion
 ai_model_id: 19b89d52-23cf-463d-a5bb-c2896a0f8661
 timezone:
@@ -53,7 +75,9 @@ ai_prompt_template: >
   - Format latencies >= 100 ms as whole milliseconds with thousand separators (e.g. **2,205 ms**, **3,000 ms**). Never
   write "0 TPS" for active low-volume journeys — use **<0.01 TPS** (or sample count) as provided.
 
-  - Write duration and load phases naturally using the provided phase breakdown (e.g. "Over **90 minutes** (**29 min ramp-up** to **289 peak VUs**, **61 min sustained**)" — NEVER compress a ramped test to "289 VUs for 90 minutes" and NEVER write "over a 90 minutes duration").
+  - Write duration and load phases naturally using the provided phase breakdown (e.g. "Over **90 minutes** (**29 min
+  ramp-up** to **289 peak VUs**, **61 min sustained**)" — NEVER compress a ramped test to "289 VUs for 90 minutes" and
+  NEVER write "over a 90 minutes duration").
 
   - If SLA status is **INFO** with **0 breaches** while the slowest transaction exceeds its target, state plainly that
   the target is advisory in this run so there is no apparent contradiction.
@@ -109,9 +133,9 @@ ai_prompt_template: >
 
 
   PARAGRAPH 1: 2 short, punchy sentences. Sentence 1 gives the clear human takeaway for the **{test_type}** run on
-  **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the workload phases and headline numbers
-  ({duration_desc}, **{total_requests} requests** at **{throughput} TPS**,
-  **{error_rate}% errors**, and **{rt_metric}** at **{latency} ms** vs baseline **#{baseline_run_id}**).
+  **{run_date}** (**{overall_status}**, **Apdex {apdex_score}**). Sentence 2 summarizes the workload phases and headline
+  numbers ({duration_desc}, **{total_requests} requests** at **{throughput} TPS**, **{error_rate}% errors**, and
+  **{rt_metric}** at **{latency} ms** vs baseline **#{baseline_run_id}**).
 
 
   Followed by a blank line and ONLY the applicable top-level bullets below (use 2-space indented `  - ` sub-bullets;
@@ -136,7 +160,8 @@ ai_prompt_template: >
   - Start with "Review...": Suggest checking server/APM metrics or application logs to confirm what drove the latency
   shifts or errors (never guess a root cause).
 
-  - Start with "Re-run...": Suggest re-running the **{test_type}** test ({duration_desc}) after any fixes to confirm the numbers hold.
+  - Start with "Re-run...": Suggest re-running the **{test_type}** test ({duration_desc}) after any fixes to confirm the
+  numbers hold.
 label_inclusions:
   - UJ
 label_exclusions:
@@ -335,3 +360,23 @@ tool_profiles:
       allThreads: user_count
       userPath: method
       failureMessage: exception
+confluence:
+  deploymentType: cloud
+  authType: basic
+  baseUrl: https://rodellaude.atlassian.net/wiki
+  email: rodel.laude@gmail.com
+  defaultSpaceKey: ~7120205bdb966899e24f4fb738ca910d426583
+  defaultParentPageId: "360449"
+  attachOfflineHtml: true
+  attachExcel: true
+  updateIfExists: true
+email:
+  host: smtp.gmail.com
+  port: 587
+  secure: starttls
+  user: rodel.laude@gmail.com
+  from: rodel.laude@gmail.com
+  defaultTo: rlaude@planittesting.com
+  defaultCc: ""
+  attachOfflineHtml: true
+  attachExcel: true

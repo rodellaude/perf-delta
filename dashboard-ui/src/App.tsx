@@ -58,6 +58,12 @@ const RegisterRunView = lazy(() =>
 const DatabaseExplorerView = lazy(() =>
   import('./components/DatabaseExplorerView').then((m) => ({ default: m.DatabaseExplorerView }))
 );
+const ConfluencePublishModal = lazy(() =>
+  import('./components/ConfluencePublishModal').then((m) => ({ default: m.ConfluencePublishModal }))
+);
+const EmailReportModal = lazy(() =>
+  import('./components/EmailReportModal').then((m) => ({ default: m.EmailReportModal }))
+);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -352,6 +358,8 @@ export const App: React.FC = () => {
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
   const [setupRequired, setSetupRequired] = useState<boolean>(false);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
+  const [confluenceModalOpen, setConfluenceModalOpen] = useState<boolean>(false);
+  const [emailModalOpen, setEmailModalOpen] = useState<boolean>(false);
   const [activeAiSummary, setActiveAiSummary] = useState<AiSummaryPayload | null>(
     offlineData?.aiSummary?.payload ?? null
   );
@@ -997,6 +1005,8 @@ export const App: React.FC = () => {
         onChangeBaselineRunIds={(ids) => setBaselineRunIds(ids.slice(0, MAX_BASELINES))}
         onShareLink={handleShareLink}
         onExportHtml={handleExportStaticHtml}
+        onOpenConfluence={() => setConfluenceModalOpen(true)}
+        onOpenEmail={() => setEmailModalOpen(true)}
         onExportReport={handleExportReport}
         vaultCount={vaultCount}
         theme={theme}
@@ -1525,6 +1535,58 @@ export const App: React.FC = () => {
           setLoginModalOpen(false);
         }}
       />
+      <Suspense fallback={null}>
+        {confluenceModalOpen && (
+          <ConfluencePublishModal
+            isOpen={confluenceModalOpen}
+            onClose={() => setConfluenceModalOpen(false)}
+            run={selectedRun}
+            baselineRuns={baselineRuns}
+            selectedApp={scopeLabel}
+            isAdmin={isAdmin}
+            offlineMode={isOffline}
+            theme={theme}
+            savedAiSummary={
+              activeAiSummary
+                ? {
+                    paragraphs: activeAiSummary.paragraphs,
+                    nextSteps: activeAiSummary.nextSteps,
+                    provider: activeAiSummary.provider,
+                    model: activeAiSummary.model || '',
+                    updatedAt: activeAiSummary.updatedAt,
+                  }
+                : null
+            }
+            buildShareUrl={buildShareUrl}
+            onOpenSettings={() => setActiveTab('settings')}
+          />
+        )}
+        {emailModalOpen && (
+          <EmailReportModal
+            isOpen={emailModalOpen}
+            onClose={() => setEmailModalOpen(false)}
+            run={selectedRun}
+            baselineRuns={baselineRuns}
+            selectedApp={scopeLabel}
+            isAdmin={isAdmin}
+            offlineMode={isOffline}
+            theme={theme}
+            savedAiSummary={
+              activeAiSummary
+                ? {
+                    paragraphs: activeAiSummary.paragraphs,
+                    nextSteps: activeAiSummary.nextSteps,
+                    provider: activeAiSummary.provider,
+                    model: activeAiSummary.model || '',
+                    updatedAt: activeAiSummary.updatedAt,
+                  }
+                : null
+            }
+            buildShareUrl={buildShareUrl}
+            onOpenSettings={() => setActiveTab('settings')}
+          />
+        )}
+      </Suspense>
       <GlobalTooltipLayer />
     </div>
   );

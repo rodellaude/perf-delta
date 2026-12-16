@@ -1,6 +1,6 @@
 # Perf-Delta SLA Thresholds (managed by Perf-Delta Live Settings & Static Report Engine)
 
-show_overall_status: false
+show_overall_status: true
 sla_rules:
   - metric: total_users
     enabled: false
@@ -9,7 +9,7 @@ sla_rules:
     threshold: 1
     description: At least 1 virtual user must be recorded for the run to be valid.
   - metric: error_rate
-    enabled: false
+    enabled: true
     label: Error Rate
     operator: <=
     threshold: 10
@@ -49,10 +49,10 @@ sla_rules:
       - app_name: BPM
         threshold: 5.1
 response_time_sla:
-  enabled: false
+  enabled: true
   metric: p95
   unit: ms
-  default_threshold: 3000
+  default_threshold: 5000
   overrides:
     - label: MyMSD
       threshold: 3000

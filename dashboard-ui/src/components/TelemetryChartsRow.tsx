@@ -172,7 +172,16 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
   return (
     <section className="grid grid-cols-1 gap-3 lg:grid-cols-2">
       {/* Left Chart: Concurrent VUs vs Throughput */}
-      <div ref={leftCardRef} className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5">
+      <div
+        ref={leftCardRef}
+        data-confluence-chart="Concurrent VUs vs Throughput"
+        data-chart-legend={JSON.stringify([
+          { label: 'Virtual Users', color: '#06B6D4', dashed: false },
+          { label: 'Throughput (req/s)', color: '#6366F1', dashed: false },
+          ...effectiveOverlays.map((ov) => ({ label: `${ov.label} TPS`, color: ov.color, dashed: true })),
+        ])}
+        className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5"
+      >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
@@ -226,7 +235,7 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
             <ComposedChart
               data={chartData}
               syncId="perf-telemetry"
-              margin={{ top: 6, right: 8, left: -12, bottom: 0 }}
+              margin={{ top: 8, right: 16, left: 6, bottom: 18 }}
             >
               <defs>
                 <linearGradient id="vuGradient" x1="0" y1="0" x2="0" y2="1">
@@ -241,6 +250,7 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
                 tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono' }}
                 tickLine={false}
                 minTickGap={28}
+                label={{ value: 'Time (HH:MM:SS)', position: 'insideBottom', offset: -10, fill: tickFill, fontSize: 10 }}
               />
               <YAxis
                 yAxisId="left"
@@ -248,6 +258,15 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
                 tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono' }}
                 tickLine={false}
                 axisLine={false}
+                label={{
+                  value: 'Virtual Users (VUs)',
+                  angle: -90,
+                  position: 'insideLeft',
+                  offset: 6,
+                  fill: '#06B6D4',
+                  fontSize: 10,
+                  style: { textAnchor: 'middle' },
+                }}
               />
               <YAxis
                 yAxisId="right"
@@ -256,6 +275,15 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
                 tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono' }}
                 tickLine={false}
                 axisLine={false}
+                label={{
+                  value: 'Throughput (req/s)',
+                  angle: 90,
+                  position: 'insideRight',
+                  offset: 6,
+                  fill: '#6366F1',
+                  fontSize: 10,
+                  style: { textAnchor: 'middle' },
+                }}
               />
               <Tooltip
                 cursor={{ stroke: cursorStroke, strokeDasharray: '3 3' }}
@@ -302,7 +330,18 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
       </div>
 
       {/* Right Chart: Response Time Percentiles + SLA Threshold */}
-      <div ref={rightCardRef} className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5">
+      <div
+        ref={rightCardRef}
+        data-confluence-chart="Response Time Percentiles (ms)"
+        data-chart-legend={JSON.stringify([
+          { label: 'Avg', color: '#9CA3AF', dashed: false },
+          { label: 'P90', color: '#06B6D4', dashed: false },
+          { label: 'P95', color: '#F59E0B', dashed: false },
+          { label: 'P99', color: '#EF4444', dashed: false },
+          ...effectiveOverlays.map((ov) => ({ label: `${ov.label} P95`, color: ov.color, dashed: true })),
+        ])}
+        className="rounded-lg border border-[#1F2937] bg-[#111827] p-3.5"
+      >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[#F9FAFB]">
@@ -364,7 +403,7 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
             <LineChart
               data={chartData}
               syncId="perf-telemetry"
-              margin={{ top: 6, right: 8, left: -8, bottom: 0 }}
+              margin={{ top: 8, right: 14, left: 8, bottom: 18 }}
             >
               <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
               <XAxis
@@ -373,12 +412,22 @@ export const TelemetryChartsRow: React.FC<TelemetryChartsRowProps> = ({
                 tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono' }}
                 tickLine={false}
                 minTickGap={28}
+                label={{ value: 'Time (HH:MM:SS)', position: 'insideBottom', offset: -10, fill: tickFill, fontSize: 10 }}
               />
               <YAxis
                 stroke={axisStroke}
                 tick={{ fill: tickFill, fontSize: 10, fontFamily: 'JetBrains Mono' }}
                 tickLine={false}
                 axisLine={false}
+                label={{
+                  value: 'Response Time (ms)',
+                  angle: -90,
+                  position: 'insideLeft',
+                  offset: 4,
+                  fill: tickFill,
+                  fontSize: 10,
+                  style: { textAnchor: 'middle' },
+                }}
               />
               <Tooltip
                 cursor={{ stroke: cursorStroke, strokeDasharray: '3 3' }}
